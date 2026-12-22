@@ -47,6 +47,29 @@ class LockActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!AppLock.needsUnlock(this)) { finish(); return }
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(pal(this@LockActivity).bg)
+            setPadding(dp(this@LockActivity, 32), dp(this@LockActivity, 32),
+                dp(this@LockActivity, 32), dp(this@LockActivity, 32))
+        }
+        root.addView(mascotView(this, 96).apply {
+            (layoutParams as android.widget.LinearLayout.LayoutParams).gravity =
+                android.view.Gravity.CENTER_HORIZONTAL
+        })
+        root.addView(label(this, "Multi Sidebar locked", 20f,
+            pal(this).ink, bold = true).apply {
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, dp(this@LockActivity, 16), 0, 0)
+        })
+        root.addView(label(this, "Unlock to open your accounts", 13f,
+            pal(this).sub).apply {
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, dp(this@LockActivity, 6), 0, 0)
+        })
+        setContentView(root)
+        applyFullscreen(this, root)
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         @Suppress("DEPRECATION")
         val intent = km.createConfirmDeviceCredentialIntent(

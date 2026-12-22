@@ -165,33 +165,26 @@ object Updater {
     }
 
     private fun showUpdateDialog(activity: Activity, current: String, release: Release) {
-        AlertDialog.Builder(activity)
-            .setTitle("Update available: v${release.version}")
-            .setMessage(
-                "You have v$current.\n\nWhat's new:\n" +
-                    numberedNotes(release.notes) +
-                    "\n\nThe update installs over this app — no uninstall, " +
-                    "your accounts and logins stay as they are."
-            )
-            .setPositiveButton("Download & install") { _, _ ->
-                downloadAndInstall(activity, release)
-            }
-            .setNegativeButton("Later", null)
-            .show()
+        showSheet(activity, "Update available: v${release.version}",
+            "You have v$current.\n\nWhat's new:\n" + numberedNotes(release.notes) +
+                "\n\nThe update installs over this app — no uninstall, " +
+                "your accounts and logins stay as they are.",
+            listOf(
+                SheetItem("Download & install", "Logins kept", Icon.DOWNLOAD) {
+                    downloadAndInstall(activity, release)
+                },
+                SheetItem("Later", "", Icon.CLOCK) {}))
     }
 
     private fun downloadAndInstall(activity: Activity, release: Release) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !activity.packageManager.canRequestPackageInstalls()
         ) {
-            AlertDialog.Builder(activity)
-                .setTitle("Allow installs from Multi Sidebar")
-                .setMessage(
-                    "Android needs your permission once so Multi Sidebar can " +
-                        "install its own updates. Turn on \"Allow from this " +
-                        "source\", come back, and tap Check for updates again."
-                )
-                .setPositiveButton("Open settings") { _, _ ->
+            showSheet(activity, "Allow installs from Multi Sidebar",
+                "Android needs your permission once so Multi Sidebar can " +
+                    "install its own updates. Turn on \"Allow from this " +
+                    "source\", come back, and tap Check for updates again.",
+                listOf(SheetItem("Open settings", "", Icon.GEAR) {
                     try {
                         activity.startActivity(
                             Intent(
@@ -202,14 +195,12 @@ object Updater {
                     } catch (e: Exception) {
                         Toast.makeText(
                             activity,
-                            "Open phone Settings → Apps → Multi Sidebar → " +
+                            "Open phone Settings, Apps, Multi Sidebar, " +
                                 "Install unknown apps",
                             Toast.LENGTH_LONG
                         ).show()
                     }
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+                }, SheetItem("Cancel", "", Icon.CLOSE) {}))
             return
         }
 

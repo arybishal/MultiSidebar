@@ -89,3 +89,22 @@ Remaining exact steps:
    Latest, publish.
 4. Verify https://api.github.com/repos/arybishal/MultiSidebar/releases/latest
    returns v2.1.0 + APK asset. Only then updater works.
+
+## Source pushed 2026-12-23 (v2.1.0)
+Repo selection granted and verified. 35-file snapshot pushed to
+`main`: commit `9d7691d910f7a38feda275d1dfd83df5b5e1cf4a`
+(provider initial commit `1789382098ca8a31b771065f57f3f19ca8bf783b`
+underneath; generated README replaced by project README).
+Remote tree read back: exactly 35 files, no keystore/APK/jar/
+local.properties, secret scan clean. Release creation + APK upload
+still via browser (parent); topics not set (no MCP tool).
+
+## Release published 2026-12-23 (v2.1.0) — DONE
+Release live: https://github.com/arybishal/MultiSidebar/releases/tag/v2.1.0
+— tag v2.1.0 on main (9d7691d), Latest badge, not draft/pre-release,
+exact notes from RELEASE_NOTES_v2.1.0.md, asset
+MultiSidebar-v2.1.0.apk (5.16 MB) attached. Topics set:
+android, kotlin, multi-account, browser. Updater endpoint
+releases/latest verified returning v2.1.0 + APK download URL, so
+older installs now see the update; v2.2.0 (redesign, pending user
+prototype lock) will arrive the same way once released.

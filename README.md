@@ -3,11 +3,11 @@
 Multi-account Muse workspace: up to 8 Muse accounts, each tab a
 separate browser space running the muse.ai web version with its own
 saved login. Home dashboard, bottom account dock, Prompt Library,
-quick messages, reminders, focus timer, backup and settings — black
-text on white. Only muse.ai opens inside.
+quick messages, reminders, focus timer, backup and settings —
+lavender/white cards with purple-blue gradient (Option 6 design). Only muse.ai opens inside.
 
 **Download:** [latest release](https://github.com/arybishal/MultiSidebar/releases/latest)
-— install `MultiSidebar-v2.1.0.apk` (or newer). After that, updates
+— install `MultiSidebar-v2.2.0.apk` (or newer). After that, updates
 come in-app (see below).
 
 ## How it works
@@ -15,18 +15,18 @@ come in-app (see below).
 - Each account runs in its own process with its own isolated WebView
   storage (cookies/sessions never mix). Up to 8 accounts, 6 created
   on first launch.
-- Black-and-white design (black text, white background, grays only).
-  The "Account browsers" header and tab strip make it plain: every
+- Option 6 design: lavender background, white rounded cards,
+  purple-blue gradient, mascot avatars, floating bottom nav,
+  fullscreen on open. The tab strip makes it plain: every
   tab is a separate browser with a different Muse account, showing
   its avatar, name and separate-login status; the active tab is
-  black-filled and the + add button stays visible. Tap a tab to
+  gradient-filled and the + add button stays visible. Tap a tab to
   switch (the session resumes, still logged in), long-press a tab
   to rename / pin / remove. Sidebar drawer too (left-edge swipe
   or ☰). Closing the app never signs you out; reopening returns
   each tab to its last page.
-- Bottom browser toolbar (one-thumb): back / forward / reload /
-  home / all-browsers overview (▦ with tab count) / menu; movable
-  to the top in Settings. Overview shows every account browser as
+- Muse AI browser bar at the top: back / forward / reload /
+  home / lock pill / overview / menu. Overview shows every account browser as
   a card. Menus, tab options, text size, settings and the welcome
   guide are bottom sheets.
 - muse.ai-only lock: only muse.ai loads inside the app (official

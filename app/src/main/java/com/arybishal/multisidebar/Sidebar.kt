@@ -1,12 +1,10 @@
 package com.arybishal.multisidebar
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.text.InputType
@@ -22,243 +20,231 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
-fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
-
-// Approved v2.1 design tokens: black text, white background, grays only.
-val INK: Int = Color.parseColor("#111111")
-val GRAY: Int = Color.parseColor("#666666")
-val FAINT: Int = Color.parseColor("#F5F5F5")
-val BORDER: Int = Color.parseColor("#D9D9D9")
-
-fun rounded(ctx: Context, radiusDp: Int, fill: Int, stroke: Int? = null): GradientDrawable =
-    GradientDrawable().apply {
-        cornerRadius = dp(ctx, radiusDp).toFloat()
-        setColor(fill)
-        if (stroke != null) setStroke(dp(ctx, 1), stroke)
-    }
-
-/** Black circle, white initial (white circle/black initial on a black tab). */
-fun avatarView(ctx: Context, account: Account, sizeDp: Int = 44, inverted: Boolean = false): TextView {
-    val tv = TextView(ctx)
-    tv.text = account.name.trim().firstOrNull()?.uppercase() ?: "A"
-    tv.setTextColor(if (inverted) Color.BLACK else Color.WHITE)
-    tv.textSize = sizeDp * 0.42f
-    tv.typeface = Typeface.DEFAULT_BOLD
-    tv.gravity = Gravity.CENTER
-    tv.background = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(if (inverted) Color.WHITE else Color.BLACK)
-    }
-    tv.layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
-    return tv
-}
-
 fun openProfile(ctx: Context, slot: Int) {
     Store.setLastSlot(ctx, slot); Store.touch(ctx, slot)
     val cls = Class.forName("com.arybishal.multisidebar.ProfileActivity$slot")
-    val intent = Intent(ctx, cls).apply {
+    ctx.startActivity(Intent(ctx, cls).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-    }
-    ctx.startActivity(intent)
+    })
 }
 
-private fun label(ctx: Context, text: String, size: Float, color: Int = INK,
-                  bold: Boolean = false): TextView = TextView(ctx).apply {
-    this.text = text; textSize = size; setTextColor(color)
-    if (bold) typeface = Typeface.DEFAULT_BOLD
-}
-
-private fun hostOf(ctx: Context, slot: Int): String =
+fun hostOf(ctx: Context, slot: Int): String =
     Store.lastUrl(ctx, slot)?.let { Uri.parse(it).host } ?: "muse.ai"
 
-/**
- * Sidebar account list. Every row is a different Muse account in its own
- * browser space. Tap opens it; long-press opens its bottom sheet.
- */
+fun isConnected(ctx: Context, acc: Account): Boolean = Store.lastUrl(ctx, acc.slot) != null
+
+/** Drawer: account switcher list, new design. */
 fun buildSidebar(
-    activity: Activity,
-    activeSlot: Int,
-    onPick: (Account) -> Unit,
-    onChanged: () -> Unit,
+    activity: Activity, activeSlot: Int,
+    onPick: (Account) -> Unit, onChanged: () -> Unit,
     onOverview: (() -> Unit)? = null
 ): View {
     val ctx = activity
     val root = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        setBackgroundColor(Color.WHITE)
+        orientation = LinearLayout.VERTICAL; setBackgroundColor(pal(ctx).bg)
     }
     val header = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(ctx, 20), dp(ctx, 24), dp(ctx, 20), dp(ctx, 16))
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(ctx, 20), dp(ctx, 20), dp(ctx, 20), dp(ctx, 8))
     }
-    header.addView(label(ctx, "Multi Sidebar", 22f, INK, bold = true))
-    header.addView(label(ctx,
-        "Each tab is a separate browser with a different Muse account. " +
-            "Logins stay saved after closing the app.",
-        13f, GRAY).apply { setPadding(0, dp(ctx, 6), 0, 0) })
+    header.addView(LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        addView(label(ctx, "Accounts", 20f, pal(ctx).ink, bold = true))
+        addView(label(ctx, "Each tab is a different Muse account", 12f, pal(ctx).sub)
+            .apply { setPadding(0, dp(ctx, 3), 0, 0) })
+    })
+    header.addView(iconButton(ctx, Icon.PLUS, "Add account", Color.WHITE, PURPLE) {
+        addAccountDialog(activity, onChanged)
+    })
     root.addView(header)
 
-    val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    val listBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
+    }
     for (acc in Store.accounts(ctx)) {
         val active = acc.slot == activeSlot
         val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 12))
-            isClickable = true
-            if (active) background = rounded(ctx, 14, FAINT, BORDER)
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = if (active) rounded(ctx, 18, pal(ctx).card, PURPLE) else rounded(ctx, 18, pal(ctx).card, pal(ctx).line)
+            setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 8), dp(ctx, 10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(ctx, 10), dp(ctx, 3), dp(ctx, 10), dp(ctx, 3)) }
+            ).apply { setMargins(0, dp(ctx, 2), 0, dp(ctx, 2)) }
+            pressable(this)
+            setOnClickListener { haptic(this); onPick(acc) }
+            setOnLongClickListener { accountMenu(activity, acc, activeSlot, onChanged); true }
         }
-        row.addView(avatarView(ctx, acc))
+        row.addView(avatarView(ctx, acc, 42))
         val texts = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(dp(ctx, 14), 0, 0, 0)
+            setPadding(dp(ctx, 12), 0, 0, 0)
         }
-        texts.addView(label(ctx, acc.name + if (acc.pinned) "  · pinned" else "", 17f, INK, bold = active))
-        texts.addView(label(ctx,
-            if (active) "● Open now · ${hostOf(ctx, acc.slot)}"
-            else "● Login saved in this tab · ${hostOf(ctx, acc.slot)}",
-            12f, GRAY).apply { setPadding(0, dp(ctx, 2), 0, 0) })
+        texts.addView(label(ctx, acc.name + if (acc.pinned) " · pinned" else "", 15f, pal(ctx).ink, medium = true)
+            .apply { maxLines = 1 })
+        val status = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(ctx, 3), 0, 0)
+        }
+        status.addView(statusDot(ctx, isConnected(ctx, acc)))
+        status.addView(label(ctx,
+            if (active) "  Open now · ${hostOf(ctx, acc.slot)}"
+            else if (isConnected(ctx, acc)) "  Login saved · ${hostOf(ctx, acc.slot)}"
+            else "  Not signed in yet", 12f, pal(ctx).sub).apply { maxLines = 1 })
+        texts.addView(status)
         row.addView(texts)
-        row.addView(label(ctx, "›", 22f, GRAY))
-        row.setOnClickListener { onPick(acc) }
-        row.setOnLongClickListener { accountMenu(activity, acc, activeSlot, onChanged); true }
+        row.addView(iconButton(ctx, Icon.EDIT, "Rename ${acc.name}") {
+            renameAccountDialog(activity, acc, onChanged)
+        })
         listBox.addView(row)
     }
     root.addView(ScrollView(ctx).apply {
-        addView(listBox)
+        addView(listBox); isVerticalScrollBarEnabled = false
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
     })
-
-    if (onOverview != null) {
-        root.addView(label(ctx, "▦  All account browsers", 15f, INK, bold = true).apply {
-            setPadding(dp(ctx, 20), dp(ctx, 14), dp(ctx, 20), dp(ctx, 6))
-            isClickable = true; setOnClickListener { onOverview() }
-        })
+    root.addView(divider(ctx))
+    val footer = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 16))
     }
-    root.addView(label(ctx, "+  Add account tab", 16f, Color.WHITE, bold = true).apply {
-        gravity = Gravity.CENTER
-        background = rounded(ctx, 14, Color.BLACK)
+    if (onOverview != null) {
+        footer.addView(actionButton(ctx, "All account browsers", false, Icon.GRID) { onOverview() }
+            .apply { layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
+    }
+    footer.addView(actionButton(ctx, "Add account tab", true, Icon.PLUS) {
+        addAccountDialog(activity, onChanged)
+    }.apply {
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 6)) }
-        setPadding(dp(ctx, 16), dp(ctx, 15), dp(ctx, 16), dp(ctx, 15))
-        isClickable = true
-        setOnClickListener { addAccountDialog(activity, onChanged) }
+        ).apply { topMargin = dp(ctx, 10) }
     })
-    root.addView(label(ctx, "⚙  Settings  ·  App lock", 15f, INK, bold = true).apply {
-        setPadding(dp(ctx, 20), dp(ctx, 14), dp(ctx, 20), dp(ctx, 8))
-        isClickable = true
-        setOnClickListener { showSettings(activity) }
-    })
-    root.addView(label(ctx,
-        "Long-press a tab or name to rename, pin or remove.\n" +
-            "You sign in yourself on the official muse.ai page — " +
-            "this app never sees your password.",
-        12f, GRAY).apply { setPadding(dp(ctx, 20), 0, dp(ctx, 20), dp(ctx, 18)) })
+    footer.addView(label(ctx,
+        "Long-press a tab to rename, pin or remove. You sign in yourself " +
+            "on the official muse.ai page — this app never sees your password.",
+        12f, pal(ctx).sub).apply { setPadding(dp(ctx, 4), dp(ctx, 12), dp(ctx, 4), 0) })
+    root.addView(footer)
     return root
 }
 
-/** All-spaces overview: every account browser as a card. */
+/** All-spaces overview grid. */
 fun showOverview(
-    activity: Activity,
-    activeSlot: Int,
-    onPick: (Account) -> Unit,
-    onChanged: () -> Unit
+    activity: Activity, activeSlot: Int,
+    onPick: (Account) -> Unit, onChanged: () -> Unit
 ) {
     val ctx = activity
     val dialog = Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar)
     val root = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        setBackgroundColor(Color.WHITE)
-        setPadding(dp(ctx, 18), dp(ctx, 20), dp(ctx, 18), dp(ctx, 18))
+        orientation = LinearLayout.VERTICAL; setBackgroundColor(pal(ctx).bg)
+        setPadding(dp(ctx, 16), dp(ctx, 16), dp(ctx, 16), dp(ctx, 16))
     }
+    applyFullscreen(activity, root)
     val head = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
     }
-    head.addView(label(ctx, "All account browsers", 21f, INK, bold = true).apply {
+    head.addView(LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        addView(label(ctx, "All account browsers", 20f, pal(ctx).ink, bold = true))
+        addView(label(ctx, "Tap a card to open — every tab stays logged in", 12f, pal(ctx).sub)
+            .apply { setPadding(0, dp(ctx, 3), 0, 0) })
     })
-    head.addView(label(ctx, "✕", 20f, INK, bold = true).apply {
-        setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 4), dp(ctx, 6))
-        isClickable = true; contentDescription = "Close overview"
-        setOnClickListener { dialog.dismiss() }
-    })
+    head.addView(iconButton(ctx, Icon.CLOSE, "Close overview") { dialog.dismiss() })
     root.addView(head)
-    root.addView(label(ctx,
-        "Each card is a separate browser tab with a different Muse account. " +
-            "Tap a card to open it — it stays logged in.",
-        13f, GRAY).apply { setPadding(0, dp(ctx, 6), 0, dp(ctx, 14)) })
 
-    val grid = GridLayout(ctx).apply { columnCount = 2 }
-    val cardW = (ctx.resources.displayMetrics.widthPixels - dp(ctx, 18 * 2 + 12)) / 2
+    val grid = GridLayout(ctx).apply { columnCount = 2; setPadding(0, dp(ctx, 16), 0, 0) }
+    val cardW = (ctx.resources.displayMetrics.widthPixels - dp(ctx, 16 * 2 + 12)) / 2
     for (acc in Store.accounts(ctx)) {
         val active = acc.slot == activeSlot
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (active) rounded(ctx, 18, Color.BLACK)
-                         else rounded(ctx, 18, Color.WHITE, BORDER)
-            setPadding(dp(ctx, 16), dp(ctx, 16), dp(ctx, 16), dp(ctx, 16))
+            background = if (active) gradient(ctx, 20) else cardBg(ctx, 20)
+            elevation = dp(ctx, 2).toFloat()
+            setPadding(dp(ctx, 14), dp(ctx, 14), dp(ctx, 14), dp(ctx, 14))
             layoutParams = GridLayout.LayoutParams().apply {
                 width = cardW; height = ViewGroup.LayoutParams.WRAP_CONTENT
                 setMargins(0, 0, dp(ctx, 12), dp(ctx, 12))
             }
-            isClickable = true
+            pressable(this)
+            setOnClickListener { dialog.dismiss(); onPick(acc) }
+            setOnLongClickListener {
+                accountMenu(activity, acc, activeSlot) {
+                    dialog.dismiss(); onChanged()
+                    showOverview(activity, activeSlot, onPick, onChanged)
+                }; true
+            }
         }
-        card.addView(avatarView(ctx, acc, 44, inverted = active))
-        card.addView(label(ctx, acc.name + if (acc.pinned) "  · pinned" else "", 17f,
-            if (active) Color.WHITE else INK, bold = true)
-            .apply { setPadding(0, dp(ctx, 12), 0, 0); maxLines = 2 })
-        card.addView(label(ctx,
-            if (active) "● Open now" else "● Separate login",
-            12f, if (active) Color.WHITE else GRAY)
-            .apply { setPadding(0, dp(ctx, 4), 0, 0) })
-        card.addView(label(ctx, "🔒 " + hostOf(ctx, acc.slot), 12f,
-            if (active) Color.WHITE else GRAY)
-            .apply { setPadding(0, dp(ctx, 2), 0, 0) })
-        card.setOnClickListener { dialog.dismiss(); onPick(acc) }
-        card.setOnLongClickListener {
-            accountMenu(activity, acc, activeSlot) {
+        val topRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        topRow.addView(avatarView(ctx, acc, 40, inverted = active))
+        topRow.addView(View(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        topRow.addView(iconButton(ctx, Icon.EDIT, "Rename ${acc.name}",
+            if (active) Color.WHITE else PURPLE) {
+            renameAccountDialog(activity, acc) {
                 dialog.dismiss(); onChanged()
                 showOverview(activity, activeSlot, onPick, onChanged)
             }
-            true
+        })
+        card.addView(topRow)
+        card.addView(label(ctx, acc.name + if (acc.pinned) " · pinned" else "", 15f,
+            if (active) Color.WHITE else pal(ctx).ink, medium = true)
+            .apply { setPadding(0, dp(ctx, 10), 0, 0); maxLines = 1 })
+        val st = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(ctx, 5), 0, 0)
         }
+        st.addView(statusDot(ctx, isConnected(ctx, acc), if (active) Color.WHITE else GREEN))
+        st.addView(label(ctx,
+            if (active) "  Open now" else if (isConnected(ctx, acc)) "  Login saved" else "  Not signed in",
+            12f, if (active) Color.WHITE else pal(ctx).sub))
+        card.addView(st)
+        val host = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(ctx, 3), 0, 0)
+        }
+        host.addView(iconView(ctx, Icon.LOCK, if (active) Color.WHITE else pal(ctx).sub, 13))
+        host.addView(label(ctx, "  " + hostOf(ctx, acc.slot), 12f,
+            if (active) Color.WHITE else pal(ctx).sub).apply { maxLines = 1 })
+        card.addView(host)
         grid.addView(card)
     }
-    // + Add card
     val addCard = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-        background = rounded(ctx, 18, FAINT, BORDER)
-        setPadding(dp(ctx, 16), dp(ctx, 22), dp(ctx, 16), dp(ctx, 22))
+        background = rounded(ctx, 20, pal(ctx).card, pal(ctx).line)
+        setPadding(dp(ctx, 14), dp(ctx, 22), dp(ctx, 14), dp(ctx, 22))
         layoutParams = GridLayout.LayoutParams().apply {
             width = cardW; height = ViewGroup.LayoutParams.WRAP_CONTENT
             setMargins(0, 0, dp(ctx, 12), dp(ctx, 12))
         }
-        isClickable = true
-    }
-    addCard.addView(label(ctx, "+", 30f, INK, bold = true).apply { gravity = Gravity.CENTER })
-    addCard.addView(label(ctx, "Add account", 14f, INK, bold = true).apply { gravity = Gravity.CENTER })
-    addCard.setOnClickListener {
-        addAccountDialog(activity) {
-            dialog.dismiss(); onChanged()
-            showOverview(activity, activeSlot, onPick, onChanged)
+        pressable(this)
+        setOnClickListener {
+            addAccountDialog(activity) {
+                dialog.dismiss(); onChanged()
+                showOverview(activity, activeSlot, onPick, onChanged)
+            }
         }
     }
+    addCard.addView(iconView(ctx, Icon.PLUS, PURPLE, 26))
+    addCard.addView(label(ctx, "Add account", 13f, pal(ctx).ink, medium = true)
+        .apply { setPadding(0, dp(ctx, 8), 0, 0) })
     grid.addView(addCard)
-    root.addView(ScrollView(ctx).apply { addView(grid) })
+    root.addView(ScrollView(ctx).apply { addView(grid); isVerticalScrollBarEnabled = false })
     dialog.setContentView(root)
     dialog.show()
     dialog.window?.setLayout(
         WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+    fadeIn(root)
 }
 
-// ---------- Bottom sheets (black on white) ----------
-
-data class SheetItem(val title: String, val sub: String = "", val action: () -> Unit)
+// ---- Bottom sheets ----
+data class SheetItem(val title: String, val sub: String = "",
+                     val icon: Icon? = null, val checked: Boolean? = null,
+                     val danger: Boolean = false, val action: () -> Unit)
 
 fun showSheet(activity: Activity, title: String, subtitle: String, items: List<SheetItem>) {
     val ctx = activity
@@ -270,51 +256,79 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
             cornerRadii = floatArrayOf(
                 dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(),
                 dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(), 0f, 0f, 0f, 0f)
-            setColor(Color.WHITE)
+            setColor(pal(ctx).card)
         }
-        setPadding(dp(ctx, 22), dp(ctx, 12), dp(ctx, 22), dp(ctx, 18))
+        setPadding(dp(ctx, 20), dp(ctx, 10), dp(ctx, 20), dp(ctx, 16))
     }
     root.addView(View(ctx).apply {
-        background = rounded(ctx, 3, BORDER)
-        layoutParams = LinearLayout.LayoutParams(dp(ctx, 44), dp(ctx, 5)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            setMargins(0, 0, 0, dp(ctx, 16))
+        background = rounded(ctx, 3, pal(ctx).line)
+        var startY = 0f
+        setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { startY = ev.rawY; true }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dy = (ev.rawY - startY).coerceAtLeast(0f)
+                    root.translationY = dy; true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (root.translationY > dp(ctx, 90)) dialog.dismiss()
+                    else root.animate().translationY(0f).setDuration(200).start()
+                    true
+                }
+                else -> false
+            }
+        }
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, 0, 0, dp(ctx, 14))
         }
     })
-    root.addView(label(ctx, title, 19f, INK, bold = true))
-    if (subtitle.isNotBlank()) {
-        root.addView(label(ctx, subtitle, 13f, GRAY)
-            .apply { setPadding(0, dp(ctx, 5), 0, dp(ctx, 8)) })
-    }
+    root.addView(label(ctx, title, 17f, pal(ctx).ink, bold = true))
+    if (subtitle.isNotBlank()) root.addView(label(ctx, subtitle, 13f, pal(ctx).sub)
+        .apply { setPadding(0, dp(ctx, 4), 0, dp(ctx, 6)) })
     val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-    for (item in items) {
+    for ((idx, item) in items.withIndex()) {
         val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(ctx, 4), dp(ctx, 13), dp(ctx, 4), dp(ctx, 13))
-            isClickable = true
-            setOnClickListener { dialog.dismiss(); item.action() }
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(ctx, 2), dp(ctx, 12), dp(ctx, 2), dp(ctx, 12))
+            minimumHeight = dp(ctx, 52)
+            pressable(this)
+            setOnClickListener { haptic(this); dialog.dismiss(); item.action() }
         }
-        row.addView(label(ctx, item.title, 16f, INK))
-        if (item.sub.isNotBlank()) {
-            row.addView(label(ctx, item.sub, 12f, GRAY)
-                .apply { setPadding(0, dp(ctx, 2), 0, 0) })
+        if (item.icon != null) {
+            row.addView(LinearLayout(ctx).apply {
+                gravity = Gravity.CENTER
+                background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(PASTELS[idx.mod(PASTELS.size)]) }
+                layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40))
+                addView(iconView(ctx, item.icon, if (item.danger) Color.parseColor("#D64545") else PASTEL_INKS[idx.mod(PASTEL_INKS.size)], 20))
+            })
+        }
+        val texts = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            if (item.icon != null) setPadding(dp(ctx, 12), 0, 0, 0)
+        }
+        texts.addView(label(ctx, item.title, 15f, if (item.danger) Color.parseColor("#D64545") else pal(ctx).ink, medium = true))
+        if (item.sub.isNotBlank()) texts.addView(label(ctx, item.sub, 12f, pal(ctx).sub)
+            .apply { setPadding(0, dp(ctx, 2), 0, 0) })
+        row.addView(texts)
+        if (item.checked != null) {
+            if (item.checked) row.addView(iconView(ctx, Icon.CHECK, PURPLE, 20))
+        } else {
+            row.addView(iconView(ctx, Icon.CHEVRON, Color.parseColor("#BDBDBD"), 18))
         }
         list.addView(row)
-        list.addView(View(ctx).apply {
-            setBackgroundColor(BORDER)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
-        })
+        if (idx < items.size - 1) list.addView(divider(ctx))
     }
-    root.addView(ScrollView(ctx).apply { addView(list) })
-    root.addView(label(ctx, "Cancel", 16f, INK, bold = true).apply {
-        gravity = Gravity.CENTER
-        background = rounded(ctx, 14, FAINT, BORDER)
-        setPadding(dp(ctx, 16), dp(ctx, 14), dp(ctx, 16), dp(ctx, 14))
+    root.addView(ScrollView(ctx).apply {
+        addView(list); isVerticalScrollBarEnabled = false
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    })
+    root.addView(actionButton(ctx, "Cancel") { dialog.dismiss() }.apply {
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(ctx, 14) }
-        isClickable = true
-        setOnClickListener { dialog.dismiss() }
+        ).apply { topMargin = dp(ctx, 12) }
     })
     dialog.setContentView(root)
     dialog.show()
@@ -323,36 +337,115 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
         setGravity(Gravity.BOTTOM)
         setBackgroundDrawableResource(android.R.color.transparent)
     }
+    root.translationY = dp(ctx, 60).toFloat()
+    root.animate().translationY(0f).setDuration(230).start()
 }
 
 fun showInfoSheet(activity: Activity, title: String, body: String,
                   button: String = "Got it", onDone: () -> Unit = {}) {
-    showSheet(activity, title, body, listOf(SheetItem(button) { onDone() }))
+    showSheet(activity, title, body, listOf(SheetItem(button, icon = Icon.CHECK) { onDone() }))
 }
 
-private fun nameInput(ctx: Context, initial: String): EditText = EditText(ctx).apply {
-    setText(initial); setSelection(text.length)
-    setTextColor(INK); setHintTextColor(GRAY)
-    background = rounded(ctx, 12, Color.WHITE, BORDER)
-    setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
-    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-    hint = "Account name"
-}
-
-private fun inputSheet(activity: Activity, title: String, message: String,
-                       initial: String, positive: String, onSave: (String) -> Unit) {
+/** Custom input sheet (add / rename) with category picker. */
+private fun accountInputSheet(
+    activity: Activity, title: String, message: String,
+    initialName: String, initialCategory: String, positive: String,
+    onSave: (String, String) -> Unit
+) {
     val ctx = activity
-    val input = nameInput(ctx, initial)
-    val box = LinearLayout(ctx).apply {
+    var category = initialCategory
+    val dialog = Dialog(activity)
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    val root = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(ctx, 22), dp(ctx, 8), dp(ctx, 22), 0)
-        addView(input)
+        background = GradientDrawable().apply {
+            cornerRadii = floatArrayOf(
+                dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(),
+                dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(), 0f, 0f, 0f, 0f)
+            setColor(pal(ctx).card)
+        }
+        setPadding(dp(ctx, 20), dp(ctx, 10), dp(ctx, 20), dp(ctx, 16))
     }
-    AlertDialog.Builder(activity)
-        .setTitle(title).setMessage(message).setView(box)
-        .setPositiveButton(positive) { _, _ -> onSave(input.text.toString().trim()) }
-        .setNegativeButton("Cancel", null)
-        .show()
+    root.addView(View(ctx).apply {
+        background = rounded(ctx, 3, pal(ctx).line)
+        var startY = 0f
+        setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { startY = ev.rawY; true }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dy = (ev.rawY - startY).coerceAtLeast(0f)
+                    root.translationY = dy; true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (root.translationY > dp(ctx, 90)) dialog.dismiss()
+                    else root.animate().translationY(0f).setDuration(200).start()
+                    true
+                }
+                else -> false
+            }
+        }
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, 0, 0, dp(ctx, 14))
+        }
+    })
+    root.addView(label(ctx, title, 17f, pal(ctx).ink, bold = true))
+    if (message.isNotBlank()) root.addView(label(ctx, message, 13f, pal(ctx).sub)
+        .apply { setPadding(0, dp(ctx, 4), 0, dp(ctx, 12)) })
+    root.addView(sectionLabel(ctx, "Tab name"))
+    val input = EditText(ctx).apply {
+        setText(initialName); setSelection(text.length)
+        setTextColor(pal(ctx).ink); setHintTextColor(pal(ctx).sub); textSize = 15f
+        background = rounded(ctx, 16, pal(ctx).bg, pal(ctx).line)
+        setPadding(dp(ctx, 14), dp(ctx, 13), dp(ctx, 14), dp(ctx, 13))
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        hint = "e.g. Work account"
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(ctx, 8), 0, dp(ctx, 16)) }
+    }
+    root.addView(input)
+    root.addView(sectionLabel(ctx, "Category"))
+    val chipRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(ctx, 8), 0, dp(ctx, 18))
+    }
+    fun renderChips() {
+        chipRow.removeAllViews()
+        for (c in listOf("Work", "Personal", "Labour")) {
+            val sel = category == c
+            chipRow.addView(label(ctx, c, 13f, if (sel) Color.WHITE else pal(ctx).sub, bold = sel).apply {
+                background = if (sel) gradient(ctx, 999) else rounded(ctx, 999, pal(ctx).lav)
+                setPadding(dp(ctx, 16), dp(ctx, 9), dp(ctx, 16), dp(ctx, 9))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(ctx, 8) }
+                pressable(this)
+                setOnClickListener { category = c; renderChips() }
+            })
+        }
+    }
+    renderChips()
+    root.addView(chipRow)
+    val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+    btnRow.addView(actionButton(ctx, "Cancel") { dialog.dismiss() }.apply {
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { rightMargin = dp(ctx, 10) }
+    })
+    btnRow.addView(actionButton(ctx, positive, true, Icon.CHECK) {
+        dialog.dismiss(); onSave(input.text.toString().trim(), category)
+    }.apply {
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    })
+    root.addView(btnRow)
+    dialog.setContentView(root)
+    dialog.show()
+    dialog.window?.apply {
+        setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        setGravity(Gravity.BOTTOM)
+        setBackgroundDrawableResource(android.R.color.transparent)
+        setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+    input.requestFocus()
 }
 
 fun addAccountDialog(activity: Activity, onChanged: () -> Unit) {
@@ -360,47 +453,55 @@ fun addAccountDialog(activity: Activity, onChanged: () -> Unit) {
         Toast.makeText(activity, "Maximum ${Store.MAX_ACCOUNTS} accounts", Toast.LENGTH_SHORT).show()
         return
     }
-    inputSheet(activity, "Add account tab",
+    accountInputSheet(activity, "Add account tab",
         "Name this tab for its Muse account. It is a separate browser " +
-            "space — you sign in on the official muse.ai page after opening it, " +
+            "space — sign in on the official muse.ai page after opening it, " +
             "and the login stays saved in this tab.",
-        "", "Add") { name ->
+        "", "Personal", "Add tab") { name, cat ->
         val acc = Store.add(activity, name)
         if (acc != null) {
+            Store.setCategory(activity, acc.slot, cat)
             Toast.makeText(activity, "${acc.name} added — tap it to sign in", Toast.LENGTH_SHORT).show()
             onChanged()
         }
     }
 }
 
+fun renameAccountDialog(activity: Activity, acc: Account, onChanged: () -> Unit) {
+    accountInputSheet(activity, "Rename tab",
+        "Renaming never touches this tab's login or session.",
+        acc.name, acc.category, "Save") { name, cat ->
+        if (name.isNotBlank()) Store.rename(activity, acc.slot, name)
+        Store.setCategory(activity, acc.slot, cat)
+        Toast.makeText(activity, "Tab renamed", Toast.LENGTH_SHORT).show()
+        onChanged()
+    }
+}
+
 fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: () -> Unit) {
     showSheet(activity, acc.name,
-        "Separate browser tab · 🔒 " + hostOf(activity, acc.slot),
+        "Separate browser tab · ${hostOf(activity, acc.slot)}",
         listOf(
-            SheetItem("Rename", "Change the name shown on this tab") {
-                inputSheet(activity, "Rename account", "", acc.name, "Save") { name ->
-                    Store.rename(activity, acc.slot, name); onChanged()
-                }
-            },
-            SheetItem("Category: ${acc.category}", "Work / Personal / Labour") {
-                showSheet(activity, "Category for ${acc.name}", "",
-                    listOf("Work", "Personal", "Labour").map { c ->
-                        SheetItem((if (acc.category == c) "● " else "○ ") + c) {
-                            Store.setCategory(activity, acc.slot, c); onChanged()
-                        }
-                    })
+            SheetItem("Rename tab", "Name and category", Icon.EDIT) {
+                renameAccountDialog(activity, acc, onChanged)
             },
             SheetItem(if (acc.pinned) "Unpin tab" else "Pin tab",
-                if (acc.pinned) "Pinned tabs stay first" else "Keep this tab first in the strip") {
+                if (acc.pinned) "Pinned tabs stay first" else "Keep this tab first in the strip",
+                Icon.PIN) {
                 Store.setPinned(activity, acc.slot, !acc.pinned); onChanged()
             },
+            SheetItem("Open account", "Open this Muse account browser", Icon.FORWARD) {
+                if (acc.slot != activeSlot) openProfile(activity, acc.slot)
+            },
             SheetItem("Remove account",
-                "Deletes only this tab's saved login and browsing data") {
+                "Deletes only this tab's saved login and browsing data",
+                Icon.TRASH, danger = true) {
                 showSheet(activity, "Remove ${acc.name}?",
                     "This signs this account out in this app and deletes only " +
                         "this tab's saved session and browsing data. " +
                         "Other account tabs are not touched.",
-                    listOf(SheetItem("Remove this account", "Only this tab's login is cleared") {
+                    listOf(SheetItem("Remove this account", "Only this tab's login is cleared",
+                        Icon.TRASH, danger = true) {
                         removeAccount(activity, acc, activeSlot, onChanged)
                     }))
             }
@@ -409,70 +510,52 @@ fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: ()
 
 fun removeAccount(activity: Activity, acc: Account, activeSlot: Int, onChanged: () -> Unit) {
     Store.remove(activity, acc.slot)
-    activity.sendBroadcast(
-        Intent(Store.ACTION_CLEAR_PROFILE).apply {
-            setPackage(activity.packageName)
-            putExtra("slot", acc.slot)
-        }
-    )
+    activity.sendBroadcast(Intent(Store.ACTION_CLEAR_PROFILE).apply {
+        setPackage(activity.packageName); putExtra("slot", acc.slot)
+    })
     Toast.makeText(activity, "${acc.name} removed", Toast.LENGTH_SHORT).show()
-    if (acc.slot == activeSlot && activity is ProfileActivity) {
-        activity.clearAndClose()
-    } else {
-        onChanged()
-    }
+    if (acc.slot == activeSlot && activity is ProfileActivity) activity.clearAndClose()
+    else onChanged()
 }
 
-/** Settings as a clean black/white bottom sheet. */
 fun showSettings(
     activity: Activity,
-    onToolbarChanged: () -> Unit = {},
-    onTextZoom: (Int) -> Unit = {},
-    reopenAfterToolbarChange: Boolean = true
+    onTextZoom: (Int) -> Unit = {}
 ) {
     val version = Updater.currentVersion(activity)
     val lockOn = AppLock.enabled(activity)
-    val bottom = Store.toolbarBottom(activity)
     showSheet(activity, "Settings", "Multi Sidebar v$version", listOf(
         SheetItem("App lock: " + if (lockOn) "ON" else "OFF",
-            "Phone PIN / fingerprint before opening accounts") {
-            toggleAppLock(activity)
-            showSettings(activity, onToolbarChanged, onTextZoom)
+            "Phone PIN / fingerprint before opening accounts", Icon.LOCK) {
+            toggleAppLock(activity); showSettings(activity, onTextZoom)
         },
-        SheetItem("Toolbar position: " + if (bottom) "Bottom" else "Top",
-            "Bottom is easier with one thumb") {
-            Store.setToolbarBottom(activity, !bottom)
-            onToolbarChanged()
-            if (reopenAfterToolbarChange) {
-                showSettings(activity, onToolbarChanged, onTextZoom, reopenAfterToolbarChange)
-            }
-        },
-        SheetItem("Text size", "Current ${Store.textZoom(activity)}%") {
+        SheetItem("Text size", "Current ${Store.textZoom(activity)}%", Icon.TEXT) {
             val labels = listOf("Smaller · 85%", "Default · 100%", "Larger · 115%", "Extra large · 130%")
             val zooms = listOf(85, 100, 115, 130)
             showSheet(activity, "Text size", "Applies to muse.ai pages",
                 labels.mapIndexed { i, l ->
-                    SheetItem((if (zooms[i] == Store.textZoom(activity)) "● " else "○ ") + l) {
+                    SheetItem(l, icon = Icon.TEXT, checked = zooms[i] == Store.textZoom(activity)) {
                         Store.setTextZoom(activity, zooms[i]); onTextZoom(zooms[i])
                     }
                 })
         },
-        SheetItem("How tabs work", "Each tab = a different Muse account") {
+        SheetItem("How tabs work", "Each tab = a different Muse account", Icon.GRID) {
             showWelcome(activity)
         },
-        SheetItem("Safety & how sign-in works", "Official muse.ai pages only") {
+        SheetItem("Safety & how sign-in works", "Official muse.ai pages only", Icon.SHIELD) {
             showInfoSheet(activity, "Safety",
                 "Sign-in happens only on the official muse.ai pages inside " +
                     "each account tab. This app never sees, stores or sends your " +
                     "password, and each account's session is kept in its own " +
                     "separate storage so accounts never mix.\n\n" +
-                    "Tip: check the address shown at the top (muse.ai / " +
+                    "Tip: check the lock pill at the top (muse.ai / " +
                     "auth.muse.ai) before typing any code.")
         },
-        SheetItem("Check for updates", "Current v$version · installs in-app, logins kept") {
+        SheetItem("Check for updates", "Current v$version · installs in-app, logins kept",
+            Icon.DOWNLOAD) {
             Updater.check(activity, manual = true)
         },
-        SheetItem("About Multi Sidebar", "Version $version") {
+        SheetItem("About Multi Sidebar", "Version $version", Icon.INFO) {
             showInfoSheet(activity, "Multi Sidebar v$version",
                 "Every tab is a separate browser with a different Muse " +
                     "account, and every login stays saved after closing the app. " +
@@ -500,23 +583,24 @@ fun toggleAppLock(activity: Activity) {
     }
 }
 
-/** First-open orientation; also reachable later from menu/settings. */
 fun showWelcome(activity: Activity) {
-    showInfoSheet(activity, "Welcome to Multi Sidebar",
-        "• Every tab at the top is a separate browser with a DIFFERENT " +
-            "Muse account.\n\n" +
-            "• Sign in once in each tab on the official muse.ai page " +
-            "(email/phone + code works best). Closing the app never signs " +
-            "you out — reopen and every tab is still logged in, right " +
-            "where you left it.\n\n" +
-            "• Only muse.ai opens inside this app. Links to other sites " +
-            "ask before opening in your normal browser.\n\n" +
-            "• Tap ▦ in the toolbar to see all account browsers. " +
-            "Long-press a tab to rename, pin or remove it — removing a " +
-            "tab deletes only that tab's login.\n\n" +
-            "This app never sees your password. Push notifications are " +
-            "only in the official Muse app.",
-        "Got it") { Store.setWelcomeSeen(activity) }
-    // Cancelling the sheet also counts as seen, so it never nags.
+    showSheet(activity, "Welcome to Multi Sidebar",
+        "Up to 8 Muse accounts, each in its own browser tab.", listOf(
+            SheetItem("Every tab is a different account",
+                "Sign in once per tab on the official muse.ai page " +
+                    "(email/phone + code works best).", Icon.PEOPLE) {},
+            SheetItem("Logins stay saved",
+                "Closing the app never signs you out — reopen and every " +
+                    "tab is still logged in, right where you left it.", Icon.LOCK) {},
+            SheetItem("Only muse.ai opens inside",
+                "Links to other sites ask before opening in your normal browser.",
+                Icon.SHIELD) {},
+            SheetItem("Rename any tab",
+                "Use the pencil on a card, or long-press a tab. Removing a " +
+                    "tab deletes only that tab's login.", Icon.EDIT) {},
+            SheetItem("Got it", "This app never sees your password", Icon.CHECK) {
+                Store.setWelcomeSeen(activity)
+            }
+        ))
     Store.setWelcomeSeen(activity)
 }

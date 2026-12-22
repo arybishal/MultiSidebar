@@ -203,3 +203,15 @@ Route A Phase 0 test or Route B plan.
   to standard repositories afterwards.
 - Unverified without device: launch, real login, foreground service,
   reminders, backup file picker, dock switching feel.
+
+## v2.2.0 — Option 6 complete redesign (2026-12-23, user: "Yes i like it buiild this")
+- User rejected v2.1.0 UI from screenshot; 5 prototypes + Option 6 exact
+  reference style; user locked Option 6. Lavender bg, white 20dp cards,
+  purple-blue gradient, pastel icons, mascot avatars, floating bottom nav.
+- Icon: Mascot Icon 3 (three plush mascots + browser tabs,
+  design/app-icon-mascot-3.webp) adaptive + legacy; in-app mascot same art.
+- UX locks: fullscreen on open, one back never exits (web back -> Home ->
+  double-back exit), selecting options never scrolls to top, Muse AI
+  browser at top, visible rename pencil, haptics/transitions/pull-refresh.
+- Engine unchanged: 8 isolated muse.ai-only account spaces, saved logins,
+  same package/signing key, versionCode 5 / 2.2.0.

@@ -16,6 +16,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         container = FrameLayout(this)
         setContentView(container)
+        applyFullscreen(this, container)
         refresh()
         if (!Store.welcomeSeen(this)) showWelcome(this)
         Updater.check(this, manual = false)
@@ -26,8 +27,15 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        rehideBars(this)
         AppLock.check(this)
         refresh()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // One back never exits (HomeUi decides); double-back on Home exits.
+        if (!home.handleBack()) finish()
     }
 
     fun refresh() {

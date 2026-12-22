@@ -1,0 +1,453 @@
+package com.arybishal.multisidebar
+
+import android.app.Activity
+import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+
+// ---- Design system v2.2 — Option 6 lock (user-approved prototype) ----
+// Light lavender background, white 20dp cards, purple-to-blue gradient
+// primaries, pastel circle icons, green connected status. Black theme is
+// the same layout on dark surfaces; Lavender is the default lock.
+val INK: Int = Color.parseColor("#16142E")
+val INK2: Int = Color.parseColor("#35324F")
+val GRAY: Int = Color.parseColor("#6E6C82")
+val FAINT: Int = Color.parseColor("#ECEAF6")
+val BORDER: Int = Color.parseColor("#E2E0EF")
+val HAIRLINE: Int = Color.parseColor("#E9E7F3")
+val LAV_BG: Int = Color.parseColor("#EDECF5")
+val PURPLE: Int = Color.parseColor("#6D4BD8")
+val BLUE: Int = Color.parseColor("#2F6BFF")
+val GREEN: Int = Color.parseColor("#0E9F6E")
+val GREEN_BG: Int = Color.parseColor("#DDF3E8")
+val PASTELS = intArrayOf(
+    Color.parseColor("#E4DEFB"), Color.parseColor("#DCE9FD"),
+    Color.parseColor("#D8F2E4"), Color.parseColor("#FBE3EE"),
+    Color.parseColor("#FFF0D6"), Color.parseColor("#DDF3E8"))
+val PASTEL_INKS = intArrayOf(
+    Color.parseColor("#6D4BD8"), Color.parseColor("#2F6BFF"),
+    Color.parseColor("#0E9F6E"), Color.parseColor("#C2437E"),
+    Color.parseColor("#B97A0B"), Color.parseColor("#0E9F6E"))
+
+data class Pal(val bg: Int, val card: Int, val ink: Int, val sub: Int,
+               val line: Int, val lav: Int, val dark: Boolean)
+
+fun pal(ctx: Context): Pal {
+    val dark = when (Store.theme(ctx)) {
+        "Black" -> true
+        "Auto" -> (ctx.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        else -> false
+    }
+    return if (dark) Pal(Color.parseColor("#12101F"), Color.parseColor("#1E1B33"),
+        Color.WHITE, Color.parseColor("#B9B6CC"), Color.parseColor("#332F52"),
+        Color.parseColor("#2A2547"), true)
+    else Pal(LAV_BG, Color.WHITE, INK, GRAY, BORDER, FAINT, false)
+}
+
+fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
+
+fun rounded(ctx: Context, radiusDp: Int, fill: Int, stroke: Int? = null): GradientDrawable =
+    GradientDrawable().apply {
+        cornerRadius = dp(ctx, radiusDp).toFloat()
+        setColor(fill)
+        if (stroke != null) setStroke(dp(ctx, 1), stroke)
+    }
+
+fun gradient(ctx: Context, radiusDp: Int): GradientDrawable =
+    GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+        intArrayOf(PURPLE, BLUE)).apply {
+        cornerRadius = dp(ctx, radiusDp).toFloat()
+    }
+
+fun cardBg(ctx: Context, radius: Int = 20, fill: Int = pal(ctx).card): RippleDrawable =
+    RippleDrawable(ColorStateList.valueOf(Color.parseColor("#1A6D4BD8")),
+        rounded(ctx, radius, fill, pal(ctx).line), rounded(ctx, radius, Color.WHITE))
+
+fun pressable(v: View) { v.isClickable = true; v.isFocusable = true }
+
+fun haptic(v: View) {
+    try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (e: Exception) {}
+}
+
+fun label(ctx: Context, text: String, size: Float = 14f, color: Int = pal(ctx).ink,
+          bold: Boolean = false, medium: Boolean = false): TextView = TextView(ctx).apply {
+    this.text = text; textSize = size; setTextColor(color)
+    typeface = when {
+        bold -> Typeface.create("sans-serif", Typeface.BOLD)
+        medium -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        else -> Typeface.create("sans-serif", Typeface.NORMAL)
+    }
+    includeFontPadding = false
+    setLineSpacing(0f, 1.18f)
+}
+
+fun sectionLabel(ctx: Context, text: String): TextView =
+    label(ctx, text.uppercase(), 11f, pal(ctx).sub, bold = true).apply { letterSpacing = 0.12f }
+
+/** Immersive fullscreen: bars hidden, edge-swipe reveals transiently.
+ *  Cutout-safe padding so title never overlaps clock/camera. */
+fun applyFullscreen(activity: Activity, root: View) {
+    val w = activity.window
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        w.attributes = w.attributes.apply {
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+    w.setDecorFitsSystemWindows(false)
+    w.statusBarColor = Color.TRANSPARENT
+    w.navigationBarColor = Color.TRANSPARENT
+    val controller = w.insetsController
+    controller?.systemBarsBehavior =
+        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller?.hide(WindowInsets.Type.systemBars())
+    root.setOnApplyWindowInsetsListener { v, insets ->
+        val bars = insets.getInsets(WindowInsets.Type.systemBars())
+        val cut = insets.getInsets(WindowInsets.Type.displayCutout())
+        val gesture = insets.getInsets(WindowInsets.Type.systemGestures())
+        val ime = insets.getInsets(WindowInsets.Type.ime())
+        v.setPadding(maxOf(cut.left, bars.left), maxOf(cut.top, bars.top),
+            maxOf(cut.right, bars.right), maxOf(bars.bottom, gesture.bottom, ime.bottom))
+        insets
+    }
+    root.requestApplyInsets()
+}
+
+fun rehideBars(activity: Activity) {
+    activity.window.insetsController?.apply {
+        systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        hide(WindowInsets.Type.systemBars())
+    }
+}
+
+/** Double-back-to-exit guard: first back only warns. */
+class BackGuard {
+    private var last = 0L
+    fun shouldExit(): Boolean {
+        val now = System.currentTimeMillis()
+        val ok = now - last < 2000
+        last = now
+        return ok
+    }
+}
+
+// ---- Line icons (one stroke weight, drawn, no emoji) ----
+enum class Icon {
+    HOME, PEOPLE, GEAR, GRID, MIC, CHAT, PALETTE, SOUND, BOLT, SEARCH, PLUS,
+    DOTS, BACK, FORWARD, RELOAD, LOCK, CHECK, MENU, CLOSE, CHEVRON, EDIT,
+    PIN, TRASH, COPY, SHARE, CLOCK, BELL, SHIELD, DOWNLOAD, UPLOAD, TEXT,
+    EYE, REFRESH, LOGO, TIMER, BOOK, KEY, MOON, INFO, STAR, PAUSE, PLAY,
+    UP, DOWN, HEART, GLOBE
+}
+
+class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
+               sizeDp: Int = 22) : View(ctx) {
+    init {
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        contentDescription = icon.name.lowercase()
+    }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    override fun onDraw(c: Canvas) {
+        val s = minOf(width, height).toFloat()
+        val u = s / 24f
+        paint.color = tint; paint.strokeWidth = 1.8f * u
+        fill.color = tint
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
+            c.drawLine(x1 * u, y1 * u, x2 * u, y2 * u, paint)
+        fun circle(x: Float, y: Float, r: Float, filled: Boolean = false) =
+            c.drawCircle(x * u, y * u, r * u, if (filled) fill else paint)
+        fun rect(x: Float, y: Float, w: Float, h: Float, r: Float = 2f) =
+            c.drawRoundRect(RectF(x * u, y * u, (x + w) * u, (y + h) * u), r * u, r * u, paint)
+        fun path(vararg pts: Float, close: Boolean = false) {
+            val p = Path(); p.moveTo(pts[0] * u, pts[1] * u)
+            var i = 2; while (i < pts.size) { p.lineTo(pts[i] * u, pts[i + 1] * u); i += 2 }
+            if (close) p.close(); c.drawPath(p, paint)
+        }
+        fun arc(x: Float, y: Float, w: Float, h: Float, start: Float, sweep: Float) =
+            c.drawArc(RectF(x * u, y * u, (x + w) * u, (y + h) * u), start, sweep, false, paint)
+        when (icon) {
+            Icon.HOME -> { path(4f,11f,12f,4f,20f,11f); path(6f,9.5f,6f,20f,18f,20f,18f,9.5f) }
+            Icon.PEOPLE -> { circle(9f,8f,3.2f); path(3.5f,20f,3.5f,16.5f,6f,14.5f,9f,14.5f,12f,14.5f,14.5f,16.5f,14.5f,20f)
+                arc(14.5f,4.8f,6f,6.4f,-70f,140f); path(17f,14.8f,19.5f,16.8f,19.5f,20f) }
+            Icon.GEAR -> { circle(12f,12f,3.2f)
+                for (a in 0..7) { val r = Math.toRadians(a * 45.0)
+                    line(12f + 6.2f * Math.cos(r).toFloat(), 12f + 6.2f * Math.sin(r).toFloat(),
+                         12f + 8.6f * Math.cos(r).toFloat(), 12f + 8.6f * Math.sin(r).toFloat()) } }
+            Icon.GRID -> { rect(4f,4f,7f,7f); rect(13f,4f,7f,7f); rect(4f,13f,7f,7f); rect(13f,13f,7f,7f) }
+            Icon.MIC -> { rect(9f,3f,6f,11f,3f); arc(5.5f,8f,13f,11f,0f,180f); line(12f,19f,12f,21.5f); line(8.5f,21.5f,15.5f,21.5f) }
+            Icon.CHAT -> { path(4f,5f,20f,5f,20f,16f,12f,16f,7f,20f,7f,16f,4f,16f, close = true)
+                line(8f,9f,16f,9f); line(8f,12.5f,13f,12.5f) }
+            Icon.PALETTE -> { circle(12f,12f,8.5f); circle(8.5f,10f,1.1f,true); circle(12f,7.8f,1.1f,true); circle(15.5f,10f,1.1f,true) }
+            Icon.SOUND -> { path(4f,10f,8f,10f,13f,5f,13f,19f,8f,14f,4f,14f, close = true)
+                arc(14f,8f,7f,8f,-55f,110f); arc(15.5f,5.5f,9f,13f,-55f,110f) }
+            Icon.BOLT -> path(13f,3f,5f,13.5f,11f,13.5f,10f,21f,18.5f,10f,12.5f,10f, close = true)
+            Icon.SEARCH -> { circle(11f,11f,6.5f); line(16f,16f,20.5f,20.5f) }
+            Icon.PLUS -> { line(12f,5f,12f,19f); line(5f,12f,19f,12f) }
+            Icon.DOTS -> { circle(12f,5.5f,1.4f,true); circle(12f,12f,1.4f,true); circle(12f,18.5f,1.4f,true) }
+            Icon.BACK -> path(14.5f,5f,8f,12f,14.5f,19f)
+            Icon.FORWARD -> path(9.5f,5f,16f,12f,9.5f,19f)
+            Icon.RELOAD, Icon.REFRESH -> { arc(5f,5f,14f,14f,-40f,290f); path(19.5f,4.5f,19.3f,9f,15f,8.2f) }
+            Icon.LOCK -> { rect(5.5f,10.5f,13f,9.5f,2.5f); arc(8f,4f,8f,10f,180f,180f); circle(12f,15.2f,1.4f,true) }
+            Icon.CHECK -> path(5f,12.5f,10f,17.5f,19f,6.5f)
+            Icon.MENU -> { line(4f,7f,20f,7f); line(4f,12f,20f,12f); line(4f,17f,20f,17f) }
+            Icon.CLOSE -> { line(6f,6f,18f,18f); line(18f,6f,6f,18f) }
+            Icon.CHEVRON -> path(9.5f,5.5f,16f,12f,9.5f,18.5f)
+            Icon.EDIT -> { path(15.5f,4.5f,19.5f,8.5f,9f,19f,4.5f,19.5f,5f,15f, close = true); line(13.5f,6.5f,17.5f,10.5f) }
+            Icon.PIN -> { path(9f,4f,15f,4f,14f,10f,18f,14f,6f,14f,10f,10f, close = true); line(12f,14f,12f,20.5f) }
+            Icon.TRASH -> { line(4.5f,6.5f,19.5f,6.5f); path(7f,6.5f,8f,20f,16f,20f,17f,6.5f); path(9.5f,6.5f,10f,4f,14f,4f,14.5f,6.5f) }
+            Icon.COPY -> { rect(9f,9f,11f,11f); path(5f,15f,5f,4f,15f,4f) }
+            Icon.SHARE -> { circle(6f,12f,2.6f); circle(17.5f,5.5f,2.6f); circle(17.5f,18.5f,2.6f)
+                line(8.3f,10.8f,15.2f,6.7f); line(8.3f,13.2f,15.2f,17.3f) }
+            Icon.CLOCK, Icon.TIMER -> { circle(12f,12f,8.5f); path(12f,7.5f,12f,12f,15.5f,14f) }
+            Icon.BELL -> { path(6f,16f,6f,10.5f,12f,4.5f,18f,10.5f,18f,16f,4.5f,16f,19.5f,16f)
+                arc(9.5f,16.5f,5f,4.5f,0f,180f) }
+            Icon.SHIELD -> { path(12f,3.5f,19f,6f,19f,12f,12f,20.5f,5f,12f,5f,6f, close = true); path(9f,12f,11.2f,14.2f,15.5f,9.5f) }
+            Icon.DOWNLOAD -> { line(12f,4f,12f,15f); path(6.5f,10f,12f,15.5f,17.5f,10f); line(5f,20f,19f,20f) }
+            Icon.UPLOAD -> { line(12f,15f,12f,4f); path(6.5f,9f,12f,3.5f,17.5f,9f); line(5f,20f,19f,20f) }
+            Icon.TEXT -> { line(5f,6f,19f,6f); line(12f,6f,12f,19f); line(9f,19f,15f,19f) }
+            Icon.EYE -> { arc(3f,6f,18f,12f,15f,150f); arc(3f,6f,18f,12f,195f,150f); circle(12f,12f,3f) }
+            Icon.LOGO -> { rect(4f,4f,10f,10f,3f); rect(10f,10f,10f,10f,3f) }
+            Icon.BOOK -> { path(6f,4f,18f,4f,18f,20f,6f,20f, close = true); line(6f,4f,6f,20f); line(9.5f,8f,15f,8f) }
+            Icon.KEY -> { circle(8f,15f,4.5f); line(11.2f,11.8f,19.5f,3.5f); line(16f,7f,19f,10f) }
+            Icon.MOON -> arc(5f,4f,15f,16f,100f,230f)
+            Icon.INFO -> { circle(12f,12f,8.5f); line(12f,11f,12f,16f); circle(12f,8f,1.2f,true) }
+            Icon.STAR -> path(12f,4f,14.5f,9.5f,20f,10f,16f,14f,17.2f,19.5f,12f,16.8f,6.8f,19.5f,8f,14f,4f,10f,9.5f,9.5f, close = true)
+            Icon.PAUSE -> { line(9f,5f,9f,19f); line(15f,5f,15f,19f) }
+            Icon.PLAY -> path(8f,5f,19f,12f,8f,19f, close = true)
+            Icon.UP -> path(5f,14.5f,12f,8f,19f,14.5f)
+            Icon.DOWN -> path(5f,9.5f,12f,16f,19f,9.5f)
+            Icon.HEART -> path(12f,20f,4.5f,13f,6f,6.5f,12f,8.5f,18f,6.5f,19.5f,13f, close = true)
+            Icon.GLOBE -> { circle(12f,12f,8.5f); arc(8f,3.5f,8f,17f,90f,180f); arc(8f,3.5f,8f,17f,270f,180f); line(3.5f,12f,20.5f,12f) }
+        }
+    }
+}
+
+fun iconView(ctx: Context, icon: Icon, tint: Int = pal(ctx).ink, sizeDp: Int = 22): IconView =
+    IconView(ctx, icon, tint, sizeDp)
+
+/** 48dp touch-target icon button, optional pastel/gradient circle. */
+fun iconButton(ctx: Context, icon: Icon, desc: String, tint: Int = pal(ctx).ink,
+               bgFill: Int? = null, sizeDp: Int = 48, onClick: () -> Unit): View {
+    val box = FrameLayout(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        contentDescription = desc
+        background = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#266D4BD8")),
+            if (bgFill != null) GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(bgFill)
+            } else null,
+            GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+        )
+        pressable(this)
+        setOnClickListener { haptic(this); onClick() }
+    }
+    box.addView(iconView(ctx, icon, tint, 23).apply {
+        layoutParams = FrameLayout.LayoutParams(dp(ctx, 23), dp(ctx, 23), Gravity.CENTER)
+    })
+    return box
+}
+
+/** Generic plush mascot, drawn in code (own artwork, not copied). */
+class MascotView(ctx: Context, sizeDp: Int = 48) : View(ctx) {
+    init { layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp)) }
+    private val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E8DCC8") }
+    private val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#D9C6A5") }
+    private val face = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#3A2E22") }
+    private val cheek = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F2B8A0") }
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        // ears
+        c.drawCircle(w * 0.24f, h * 0.16f, w * 0.11f, shade)
+        c.drawCircle(w * 0.76f, h * 0.16f, w * 0.11f, shade)
+        // body: rounded plush blob
+        c.drawRoundRect(RectF(w * 0.14f, h * 0.08f, w * 0.86f, h * 0.96f),
+            w * 0.34f, w * 0.34f, body)
+        // belly
+        c.drawOval(RectF(w * 0.32f, h * 0.58f, w * 0.68f, h * 0.90f), shade)
+        // eyes + smile + cheeks
+        c.drawCircle(w * 0.38f, h * 0.40f, w * 0.045f, face)
+        c.drawCircle(w * 0.62f, h * 0.40f, w * 0.045f, face)
+        val smile = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = face.color; style = Paint.Style.STROKE
+            strokeWidth = w * 0.035f; strokeCap = Paint.Cap.ROUND
+        }
+        c.drawArc(RectF(w * 0.42f, h * 0.40f, w * 0.58f, h * 0.56f), 20f, 140f, false, smile)
+        c.drawCircle(w * 0.27f, h * 0.52f, w * 0.06f, cheek)
+        c.drawCircle(w * 0.73f, h * 0.52f, w * 0.06f, cheek)
+        // feet
+        c.drawOval(RectF(w * 0.18f, h * 0.88f, w * 0.40f, h * 0.99f), shade)
+        c.drawOval(RectF(w * 0.60f, h * 0.88f, w * 0.82f, h * 0.99f), shade)
+    }
+}
+
+/** In-app mascot uses the same plush artwork as the launcher icon. */
+fun mascotView(ctx: Context, sizeDp: Int = 48): View =
+    android.widget.ImageView(ctx).apply {
+        setImageResource(R.drawable.mascot)
+        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        contentDescription = "Mascot"
+    }
+
+/** Account avatar: mascot in lavender circle, blue check badge when the
+ *  session is saved locally. */
+fun avatarView(ctx: Context, account: Account, sizeDp: Int = 52,
+               inverted: Boolean = false): View {
+    val p = pal(ctx)
+    val box = FrameLayout(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        contentDescription = account.name
+    }
+    box.addView(View(ctx).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (inverted) Color.WHITE else p.lav)
+            setStroke(dp(ctx, 1), if (inverted) Color.WHITE else p.line)
+        }
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    })
+    box.addView(mascotView(ctx, (sizeDp * 0.78f).toInt()).apply {
+        layoutParams = FrameLayout.LayoutParams(
+            dp(ctx, (sizeDp * 0.78f).toInt()), dp(ctx, (sizeDp * 0.78f).toInt()),
+            Gravity.CENTER)
+    })
+    if (Store.lastUrl(ctx, account.slot) != null) {
+        val badge = FrameLayout(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(BLUE)
+                setStroke(dp(ctx, 2), Color.WHITE)
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                dp(ctx, 18), dp(ctx, 18), Gravity.BOTTOM or Gravity.END)
+        }
+        badge.addView(iconView(ctx, Icon.CHECK, Color.WHITE, 11).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(ctx, 11), dp(ctx, 11), Gravity.CENTER)
+        })
+        box.addView(badge)
+    }
+    return box
+}
+
+fun statusDot(ctx: Context, on: Boolean, onColor: Int = GREEN): View = View(ctx).apply {
+    background = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        if (on) setColor(onColor)
+        else { setColor(Color.TRANSPARENT); setStroke(dp(ctx, 1), pal(ctx).sub) }
+    }
+    layoutParams = LinearLayout.LayoutParams(dp(ctx, 8), dp(ctx, 8))
+}
+
+/** Pill badge (Current green tint / Inactive gray / gradient premium). */
+fun badge(ctx: Context, text: String, kind: String): TextView {
+    val p = pal(ctx)
+    return label(ctx, text, 11f, when (kind) {
+        "current" -> GREEN; "gradient" -> Color.WHITE; else -> p.sub
+    }, bold = true).apply {
+        background = when (kind) {
+            "current" -> rounded(ctx, 999, GREEN_BG)
+            "gradient" -> gradient(ctx, 999)
+            else -> rounded(ctx, 999, p.lav)
+        }
+        setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4))
+    }
+}
+
+/** Material-style switch, purple when on. Updates in place (no re-render,
+ *  so selecting it never scrolls the screen). */
+class SwitchView(ctx: Context, initial: Boolean, private val onChange: (Boolean) -> Unit) : View(ctx) {
+    var checked = initial
+        set(v) { field = v; invalidate() }
+    init {
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, 50), dp(ctx, 30))
+        isClickable = true
+        contentDescription = "Toggle"
+        setOnClickListener { haptic(this); checked = !checked; onChange(checked) }
+    }
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (checked) PURPLE else Color.parseColor("#CFCBDE")
+        }
+        c.drawRoundRect(RectF(0f, h * 0.12f, w, h * 0.88f), h / 2, h / 2, track)
+        val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val cx = if (checked) w - h * 0.5f else h * 0.5f
+        c.drawCircle(cx, h / 2, h * 0.34f, thumb)
+    }
+}
+
+fun divider(ctx: Context): View = View(ctx).apply {
+    setBackgroundColor(pal(ctx).line)
+    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+}
+
+/** Gradient primary button / white outline secondary, icon optional. */
+fun actionButton(ctx: Context, text: String, filled: Boolean = false,
+                 icon: Icon? = null, onClick: () -> Unit): View {
+    val p = pal(ctx)
+    val row = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+        background = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor(if (filled) "#33FFFFFF" else "#1A6D4BD8")),
+            if (filled) gradient(ctx, 16) else rounded(ctx, 16, p.card, p.line),
+            rounded(ctx, 16, Color.WHITE))
+        setPadding(dp(ctx, 16), dp(ctx, 13), dp(ctx, 16), dp(ctx, 13))
+        minimumHeight = dp(ctx, 50)
+        pressable(this)
+        setOnClickListener { haptic(this); onClick() }
+    }
+    if (icon != null) row.addView(iconView(ctx, icon,
+        if (filled) Color.WHITE else PURPLE, 19).apply {
+        (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(ctx, 8)
+    })
+    row.addView(label(ctx, text, 14f, if (filled) Color.WHITE else p.ink, bold = true))
+    return row
+}
+
+/** Pastel circle icon (quick actions / list rows). */
+fun pastelIcon(ctx: Context, icon: Icon, index: Int, sizeDp: Int = 46): View {
+    val i = index.mod(PASTELS.size)
+    val box = FrameLayout(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL; setColor(PASTELS[i])
+        }
+    }
+    box.addView(iconView(ctx, icon, PASTEL_INKS[i], 22).apply {
+        layoutParams = FrameLayout.LayoutParams(dp(ctx, 22), dp(ctx, 22), Gravity.CENTER)
+    })
+    return box
+}
+
+fun fadeIn(v: View) {
+    v.alpha = 0f
+    v.animate().alpha(1f).setDuration(220).start()
+}
+
+fun slideIn(v: View, ctx: Context) {
+    v.alpha = 0f; v.translationY = dp(ctx, 14).toFloat()
+    v.animate().alpha(1f).translationY(0f).setDuration(230).start()
+}
