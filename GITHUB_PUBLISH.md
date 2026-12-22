@@ -122,3 +122,10 @@ res/drawable/ic_launcher_foreground.xml remains on remote
 browser (parent): tag v2.2.0, title Multi Sidebar v2.2.0, notes
 from RELEASE_NOTES_v2.2.0.md, attach MultiSidebar-v2.2.0.apk,
 Latest. Then verify releases/latest returns v2.2.0.
+
+## v2.2.1 source push (2026-12-23)
+- Commit `a2572ea8091a442770c9673b1515374b9ef401f4` on `main` ("Multi Sidebar v2.2.1 — crash fix for v2.2.0 launch"), on top of v2.2.0 `618ee1f`.
+- 38 UTF-8 source/doc files (v2.2.0 set + `RELEASE_NOTES_v2.2.1.md`); secret scan clean.
+- Verified read-back: head = `a2572ea`, remote `app/build.gradle.kts` versionName 2.2.1, `keystore` path absent on remote.
+- Excluded: `keystore/`, all `*.apk`, `local.properties`, `gradle-wrapper.jar`, build outputs, binary icon/mascot PNG/WebP assets (UTF-8 snapshot limit; inside release APK).
+- Release creation is the parent browser step: tag `v2.2.1`, notes from `RELEASE_NOTES_v2.2.1.md`, attach `MultiSidebar-v2.2.1.apk`, Latest.

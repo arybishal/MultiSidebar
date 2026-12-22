@@ -119,18 +119,18 @@ abstract class ProfileActivity : Activity() {
         // Muse AI browser bar at TOP: back/forward/reload/home, lock pill, menu.
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(p.card)
-            setPadding(dp(this@ProfileActivity, 4), dp(this@ProfileActivity, 6),
-                dp(this@ProfileActivity, 4), dp(this@ProfileActivity, 6))
+            setBackgroundColor(p.bg)
+            setPadding(dp(this@ProfileActivity, 2), dp(this@ProfileActivity, 2),
+                dp(this@ProfileActivity, 2), dp(this@ProfileActivity, 2))
         }
-        backBtn = iconButton(this, Icon.BACK, "Back", p.ink) {
+        backBtn = iconButton(this, Icon.BACK, "Back", p.ink, sizeDp = 40) {
             if (webView.canGoBack()) webView.goBack() }
-        forwardBtn = iconButton(this, Icon.FORWARD, "Forward", p.ink) {
+        forwardBtn = iconButton(this, Icon.FORWARD, "Forward", p.ink, sizeDp = 40) {
             if (webView.canGoForward()) webView.goForward() }
         reloadIcon = iconView(this, Icon.RELOAD, p.ink, 23)
         reloadBtn = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                dp(this@ProfileActivity, 48), dp(this@ProfileActivity, 48))
+                dp(this@ProfileActivity, 40), dp(this@ProfileActivity, 40))
             contentDescription = "Reload"; pressable(this)
             setOnClickListener { haptic(this)
                 if (loading) webView.stopLoading() else webView.reload() }
@@ -140,15 +140,15 @@ abstract class ProfileActivity : Activity() {
                     Gravity.CENTER)
             })
         }
-        val homeBtn = iconButton(this, Icon.HOME, "Home", p.ink) {
+        val homeBtn = iconButton(this, Icon.HOME, "Home", p.ink, sizeDp = 40) {
             webView.loadUrl(Store.HOME_URL) }
         val pill = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
             background = rounded(this@ProfileActivity, 18, p.lav, p.line)
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 5),
-                dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 5))
+            setPadding(dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 8),
+                dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 8))
             pressable(this)
             contentDescription = "Account and site — tap for accounts"
             setOnClickListener { haptic(this); openDrawer() }
@@ -166,13 +166,13 @@ abstract class ProfileActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         hostRow.addView(hostView)
-        pill.addView(titleView); pill.addView(hostRow)
-        overviewBtn = iconButton(this, Icon.GRID, "All account browsers", p.ink) {
+        pill.addView(hostRow); pill.addView(titleView)
+        overviewBtn = iconButton(this, Icon.GRID, "All account browsers", p.ink, sizeDp = 40) {
             showOverview(this, slot,
                 onPick = { acc -> if (acc.slot != slot) openProfile(this, acc.slot) },
                 onChanged = { refreshTabs() })
         }
-        val menuBtn = iconButton(this, Icon.DOTS, "Menu", p.ink) { showMenu() }
+        val menuBtn = iconButton(this, Icon.DOTS, "Menu", p.ink, sizeDp = 40) { showMenu() }
         for (b in listOf(backBtn, forwardBtn, reloadBtn, homeBtn)) topBar.addView(b)
         topBar.addView(pill); topBar.addView(overviewBtn); topBar.addView(menuBtn)
         content.addView(topBar)
@@ -181,7 +181,7 @@ abstract class ProfileActivity : Activity() {
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(p.bg)
-            setPadding(0, dp(this@ProfileActivity, 8), dp(this@ProfileActivity, 12),
+            setPadding(0, dp(this@ProfileActivity, 2), dp(this@ProfileActivity, 8),
                 dp(this@ProfileActivity, 4))
         }
         tabScroll = HorizontalScrollView(this).apply {
@@ -199,7 +199,7 @@ abstract class ProfileActivity : Activity() {
         tabRow.addView(FrameLayout(this).apply {
             background = gradient(this@ProfileActivity, 999)
             layoutParams = LinearLayout.LayoutParams(
-                dp(this@ProfileActivity, 44), dp(this@ProfileActivity, 44))
+                dp(this@ProfileActivity, 36), dp(this@ProfileActivity, 36))
             pressable(this); contentDescription = "Add account tab"
             setOnClickListener { haptic(this)
                 addAccountDialog(this@ProfileActivity) { refreshTabs() } }
@@ -210,32 +210,6 @@ abstract class ProfileActivity : Activity() {
             })
         })
         content.addView(tabRow)
-
-        // Honest local status chips.
-        val chips = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 4),
-                dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 8))
-        }
-        val watch = Store.flag(this, "bgWatch")
-        for ((text, on) in listOf(
-            (if (watch) "Keep-Alive ON" else "Keep-Alive OFF") to watch,
-            (if (watch) "Background Watch ON" else "Background Watch OFF") to watch,
-            (if (Store.lastUrl(this, slot) != null) "Session Saved"
-             else "Not signed in yet") to (Store.lastUrl(this, slot) != null))) {
-            chips.addView(label(this, text, 11f, if (on) GREEN else p.sub, bold = true)
-                .apply {
-                    background = rounded(this@ProfileActivity, 999,
-                        if (on) GREEN_BG else p.card, if (on) null else p.line)
-                    setPadding(dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 5),
-                        dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 5))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { rightMargin = dp(this@ProfileActivity, 8) }
-                })
-        }
-        content.addView(chips)
 
         // Find-in-page bar (hidden until used).
         findBar = LinearLayout(this).apply {
@@ -320,8 +294,14 @@ abstract class ProfileActivity : Activity() {
      *  with a different Muse account: black avatar, readable name, saved-
      *  login status. Active tab is black-filled. Tap = switch (login kept);
      *  long-press = rename / pin / remove that tab only. */
-    private fun refreshTabs() {
+    private var tabsSignature = ""
+    private fun refreshTabs(force: Boolean = false) {
         if (!::tabStrip.isInitialized) return
+        val sig = Store.accounts(this).joinToString("|") {
+            "${it.slot}:${it.name}:${it.pinned}:${Store.lastUrl(this, it.slot) != null}"
+        } + "#" + slot
+        if (!force && sig == tabsSignature && tabStrip.childCount > 0) return
+        tabsSignature = sig
         tabStrip.removeAllViews()
         var activeTab: View? = null
         for (acc in Store.accounts(this)) {
@@ -331,8 +311,8 @@ abstract class ProfileActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 background = if (active) gradient(this@ProfileActivity, 999)
                              else rounded(this@ProfileActivity, 999, pal(this@ProfileActivity).card, pal(this@ProfileActivity).line)
-                setPadding(dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 8),
-                    dp(this@ProfileActivity, 16), dp(this@ProfileActivity, 8))
+                setPadding(dp(this@ProfileActivity, 6), dp(this@ProfileActivity, 4),
+                    dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 4))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { rightMargin = dp(this@ProfileActivity, 10) }
@@ -348,22 +328,16 @@ abstract class ProfileActivity : Activity() {
                     true
                 }
             }
-            tab.addView(avatarView(this, acc, 34, inverted = active))
+            tab.addView(avatarView(this, acc, 28, inverted = active))
             val texts = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(this@ProfileActivity, 10), 0, 0, 0)
+                setPadding(dp(this@ProfileActivity, 8), 0, 0, 0)
             }
             texts.addView(TextView(this).apply {
                 text = acc.name + if (acc.pinned) " · pinned" else ""
-                textSize = 15f
+                textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(if (active) Color.WHITE else pal(this@ProfileActivity).ink)
-                maxLines = 1
-            })
-            texts.addView(TextView(this).apply {
-                text = if (active) "Open now" else if (isConnected(this@ProfileActivity, acc)) "Login saved" else "Not signed in"
-                textSize = 11f
-                setTextColor(if (active) Color.WHITE else if (isConnected(this@ProfileActivity, acc)) GREEN else pal(this@ProfileActivity).sub)
                 maxLines = 1
             })
             tab.addView(texts)
@@ -382,8 +356,8 @@ abstract class ProfileActivity : Activity() {
         val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 8),
-                dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 10))
+            setPadding(dp(this@ProfileActivity, 8), dp(this@ProfileActivity, 4),
+                dp(this@ProfileActivity, 8), dp(this@ProfileActivity, 6))
         }
         for (acc in Store.accounts(this)) {
             val active = acc.slot == slot
@@ -392,11 +366,11 @@ abstract class ProfileActivity : Activity() {
                 background = if (active) rounded(this@ProfileActivity, 18, pal(this@ProfileActivity).lav, PURPLE)
                              else rounded(this@ProfileActivity, 18, pal(this@ProfileActivity).card, pal(this@ProfileActivity).line)
                 elevation = dp(this@ProfileActivity, 2).toFloat()
-                setPadding(dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 8),
-                    dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 8))
+                setPadding(dp(this@ProfileActivity, 6), dp(this@ProfileActivity, 5),
+                    dp(this@ProfileActivity, 6), dp(this@ProfileActivity, 5))
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(this@ProfileActivity, 10) }
+                    dp(this@ProfileActivity, 76), ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(this@ProfileActivity, 8) }
                 isClickable = true
                 contentDescription = acc.name + " account" + if (active) ", open now" else ""
                 setOnClickListener { haptic(this); if (!active) openProfile(this@ProfileActivity, acc.slot) }
@@ -404,20 +378,26 @@ abstract class ProfileActivity : Activity() {
                     accountMenu(this@ProfileActivity, acc, slot) { refreshTabs(); refreshDock() }; true
                 }
             }
-            item.addView(avatarView(this, acc, 42))
+            item.addView(avatarView(this, acc, 34))
             item.addView(TextView(this).apply {
-                text = acc.name; textSize = 12f
+                text = acc.name; textSize = 11f
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(if (active) PURPLE else pal(this@ProfileActivity).ink); gravity = Gravity.CENTER; maxLines = 1
-                setPadding(0, dp(this@ProfileActivity, 5), 0, 0)
+                setPadding(0, dp(this@ProfileActivity, 3), 0, 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
             })
             row.addView(item)
         }
         val more = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
             background = rounded(this@ProfileActivity, 18, pal(this@ProfileActivity).card, pal(this@ProfileActivity).line)
-            setPadding(dp(this@ProfileActivity, 16), dp(this@ProfileActivity, 12),
-                dp(this@ProfileActivity, 16), dp(this@ProfileActivity, 12))
+            setPadding(dp(this@ProfileActivity, 6), dp(this@ProfileActivity, 5),
+                dp(this@ProfileActivity, 6), dp(this@ProfileActivity, 5))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(this@ProfileActivity, 76), ViewGroup.LayoutParams.WRAP_CONTENT)
             isClickable = true; contentDescription = "All account browsers"
             setOnClickListener {
                 showOverview(this@ProfileActivity, slot,
@@ -494,7 +474,9 @@ abstract class ProfileActivity : Activity() {
 
     private fun showMenu() {
         showSheet(this, titleView.text.toString(),
-            "This tab's browser · " + (webView.url?.let { Uri.parse(it).host } ?: "muse.ai"),
+            "This tab's browser · " + (webView.url?.let { Uri.parse(it).host } ?: "muse.ai") +
+                " · " + (if (Store.lastUrl(this, slot) != null) "Session saved" else "Not signed in yet") +
+                " · Keep-Alive " + (if (Store.flag(this, "bgWatch")) "ON" else "OFF"),
             listOf(
                 SheetItem("All account browsers", "See every tab and its saved login", Icon.GRID) {
                     showOverview(this, slot,
@@ -899,6 +881,11 @@ abstract class ProfileActivity : Activity() {
             webView.url?.let { Store.setLastUrl(this, slot, it) }
             webView.onPause()
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) rehideBars(this)
     }
 
     override fun onResume() {

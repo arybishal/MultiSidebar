@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
@@ -17,6 +18,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -104,12 +106,29 @@ fun label(ctx: Context, text: String, size: Float = 14f, color: Int = pal(ctx).i
 fun sectionLabel(ctx: Context, text: String): TextView =
     label(ctx, text.uppercase(), 11f, pal(ctx).sub, bold = true).apply { letterSpacing = 0.12f }
 
-/** Immersive fullscreen: bars hidden, edge-swipe reveals transiently.
- *  Cutout-safe padding so title never overlaps clock/camera. */
-fun applyFullscreen(activity: Activity, root: View) {
+/** True immersive fullscreen, edge-to-edge (v2.2.2).
+ *  Root cause of the white top/bottom strips in v2.2.1: the bars were
+ *  hidden, but the insets listener still padded the root by the full
+ *  system-bar height, and the window background behind that padding was
+ *  the white splash drawable. Now: window/decor/root backgrounds are the
+ *  app lavender, bar colours transparent with contrast enforcement off,
+ *  and padding is cutout-only (top/sides) + IME/gesture (bottom), so the
+ *  lavender reaches every screen edge with no white band. */
+fun applyFullscreen(activity: Activity, root: View) =
+    applyFullscreenWindow(activity.window, root, pal(activity).bg)
+
+fun applyFullscreenWindow(w: Window?, root: View, bg: Int) {
     // Non-essential chrome: must never crash launch (MIUI/API variance).
     try {
-        val w = activity.window
+        root.setBackgroundColor(bg)
+        if (w == null) return
+        w.setBackgroundDrawable(ColorDrawable(bg))
+        w.decorView.setBackgroundColor(bg)
+        w.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN or
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+        @Suppress("DEPRECATION")
+        w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             w.attributes = w.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -118,22 +137,24 @@ fun applyFullscreen(activity: Activity, root: View) {
         }
         w.statusBarColor = Color.TRANSPARENT
         w.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) {
+            w.isStatusBarContrastEnforced = false
+            w.isNavigationBarContrastEnforced = false
+        }
         if (Build.VERSION.SDK_INT >= 30) {
-            // setDecorFitsSystemWindows/insetsController/WindowInsets.Type
-            // are API 30+; unguarded they crash API 28-29 (minSdk 28).
             w.setDecorFitsSystemWindows(false)
-            val controller = w.insetsController
-            controller?.systemBarsBehavior =
-                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsets.Type.systemBars())
+            hideBars(w)
+            val baseL = root.paddingLeft; val baseT = root.paddingTop
+            val baseR = root.paddingRight; val baseB = root.paddingBottom
             root.setOnApplyWindowInsetsListener { v, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars())
                 val cut = insets.getInsets(WindowInsets.Type.displayCutout())
                 val gesture = insets.getInsets(WindowInsets.Type.systemGestures())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
-                v.setPadding(maxOf(cut.left, bars.left), maxOf(cut.top, bars.top),
-                    maxOf(cut.right, bars.right),
-                    maxOf(bars.bottom, gesture.bottom, ime.bottom))
+                // Cutout only at top/sides — NOT systemBars, or hidden bars
+                // still reserve a strip. Bottom: keyboard, else just enough
+                // to keep the floating nav above the gesture area.
+                v.setPadding(baseL + cut.left, baseT + cut.top, baseR + cut.right,
+                    baseB + maxOf(ime.bottom, minOf(gesture.bottom, dp(v.context, 24))))
                 insets
             }
             root.requestApplyInsets()
@@ -150,15 +171,25 @@ fun applyFullscreen(activity: Activity, root: View) {
     } catch (e: Exception) { /* fullscreen is best-effort */ }
 }
 
+private fun hideBars(w: Window) {
+    if (Build.VERSION.SDK_INT >= 30) {
+        w.insetsController?.apply {
+            systemBarsBehavior =
+                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+            hide(WindowInsets.Type.systemBars())
+        }
+    }
+}
+
 fun rehideBars(activity: Activity) {
     try {
-        if (Build.VERSION.SDK_INT >= 30) {
-            activity.window.insetsController?.apply {
-                systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsets.Type.systemBars())
-            }
-        } else {
+        if (Build.VERSION.SDK_INT >= 30) hideBars(activity.window)
+        else {
             @Suppress("DEPRECATION")
             activity.window.decorView.systemUiVisibility = (
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
@@ -167,6 +198,34 @@ fun rehideBars(activity: Activity) {
                     or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+        }
+    } catch (e: Exception) { /* best-effort */ }
+}
+
+/** Bottom sheet/dialog window: edge-to-edge to the screen bottom, no
+ *  white navigation strip under the sheet. Call after dialog.show(). */
+fun applySheetWindow(w: Window?, root: View) {
+    try {
+        if (w == null) return
+        w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        w.statusBarColor = Color.TRANSPARENT
+        w.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) {
+            w.isStatusBarContrastEnforced = false
+            w.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false)
+            hideBars(w)
+            val baseBottom = root.paddingBottom
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val gesture = insets.getInsets(WindowInsets.Type.systemGestures())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight,
+                    baseBottom + maxOf(ime.bottom, minOf(gesture.bottom, dp(v.context, 24))))
+                insets
+            }
+            root.requestApplyInsets()
         }
     } catch (e: Exception) { /* best-effort */ }
 }
@@ -338,7 +397,15 @@ class MascotView(ctx: Context, sizeDp: Int = 48) : View(ctx) {
 fun mascotView(ctx: Context, sizeDp: Int = 48): View =
     android.widget.ImageView(ctx).apply {
         setImageResource(R.drawable.mascot)
-        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        // Artwork is square with coloured corners; clip to a true circle
+        // so no square corners show inside round avatars (v2.2.2).
+        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) {
+                o.setOval(0, 0, v.width, v.height)
+            }
+        }
+        clipToOutline = true
         layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
         contentDescription = "Mascot"
     }
@@ -361,10 +428,10 @@ fun avatarView(ctx: Context, account: Account, sizeDp: Int = 52,
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     })
-    box.addView(mascotView(ctx, (sizeDp * 0.78f).toInt()).apply {
+    box.addView(mascotView(ctx, sizeDp).apply {
         layoutParams = FrameLayout.LayoutParams(
-            dp(ctx, (sizeDp * 0.78f).toInt()), dp(ctx, (sizeDp * 0.78f).toInt()),
-            Gravity.CENTER)
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
     })
     if (Store.lastUrl(ctx, account.slot) != null) {
         val badge = FrameLayout(ctx).apply {
@@ -404,6 +471,9 @@ fun badge(ctx: Context, text: String, kind: String): TextView {
             else -> rounded(ctx, 999, p.lav)
         }
         setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4))
+        // Never wrap letter-by-letter when squeezed (v2.2.2 card bug).
+        maxLines = 1; setSingleLine(true)
+        ellipsize = null
         // v2.2.1 crash fix: callers set margins via layoutParams before
         // addView; label() leaves it null and the cast crashed launch.
         layoutParams = LinearLayout.LayoutParams(

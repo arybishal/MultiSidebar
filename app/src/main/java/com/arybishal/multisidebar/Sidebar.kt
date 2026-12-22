@@ -23,8 +23,13 @@ import android.widget.Toast
 fun openProfile(ctx: Context, slot: Int) {
     Store.setLastSlot(ctx, slot); Store.touch(ctx, slot)
     val cls = Class.forName("com.arybishal.multisidebar.ProfileActivity$slot")
+    // One app, one Recents card (v2.2.2): no NEW_TASK and no separate
+    // taskAffinity, so every account browser opens inside the single
+    // Multi Sidebar task. Isolation is per-process + WebView data
+    // directory, unchanged.
     ctx.startActivity(Intent(ctx, cls).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (ctx !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     })
 }
 
@@ -140,7 +145,6 @@ fun showOverview(
         orientation = LinearLayout.VERTICAL; setBackgroundColor(pal(ctx).bg)
         setPadding(dp(ctx, 16), dp(ctx, 16), dp(ctx, 16), dp(ctx, 16))
     }
-    applyFullscreen(activity, root)
     val head = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
     }
@@ -238,6 +242,7 @@ fun showOverview(
     dialog.show()
     dialog.window?.setLayout(
         WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+    applyFullscreenWindow(dialog.window, root, pal(ctx).bg)
     fadeIn(root)
 }
 
@@ -337,6 +342,7 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
         setGravity(Gravity.BOTTOM)
         setBackgroundDrawableResource(android.R.color.transparent)
     }
+    applySheetWindow(dialog.window, root)
     root.translationY = dp(ctx, 60).toFloat()
     root.animate().translationY(0f).setDuration(230).start()
 }
@@ -445,6 +451,7 @@ private fun accountInputSheet(
         setBackgroundDrawableResource(android.R.color.transparent)
         setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
+    applySheetWindow(dialog.window, root)
     input.requestFocus()
 }
 

@@ -30,6 +30,11 @@ class MainActivity : Activity() {
         } catch (e: Exception) { }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) rehideBars(this)
+    }
+
     override fun onResume() {
         super.onResume()
         rehideBars(this)

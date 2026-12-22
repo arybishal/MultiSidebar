@@ -49,6 +49,7 @@ class HomeUi(private val act: Activity) {
     private var accountListBox: LinearLayout? = null
     private var chipRow: LinearLayout? = null
     private val backGuard = BackGuard()
+    private val animatedScreens = mutableSetOf<String>()
 
     fun root(): View {
         val root = LinearLayout(act).apply {
@@ -61,17 +62,18 @@ class HomeUi(private val act: Activity) {
         }
         scroll = sc
         // Pull-to-refresh on Home/Accounts (not in the WebView).
+        // Pull-to-refresh fires once on RELEASE at the top and never
+        // consumes scroll moves — consuming MOVE + rebuilding the whole
+        // screen mid-gesture froze scrolling (v2.2.2).
         var startY = 0f
         sc.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> startY = ev.y
-                MotionEvent.ACTION_MOVE -> {
+                MotionEvent.ACTION_UP -> {
                     if ((screen == "Home" || screen == "Accounts") &&
-                        sc.scrollY == 0 && ev.y - startY > dp(act, 90)) {
-                        startY = ev.y
+                        sc.scrollY == 0 && ev.y - startY > dp(act, 110)) {
                         haptic(v); refresh()
                         Toast.makeText(act, "Refreshed", Toast.LENGTH_SHORT).show()
-                        return@setOnTouchListener true
                     }
                 }
             }
@@ -99,7 +101,7 @@ class HomeUi(private val act: Activity) {
         sc.addView(body); root.addView(sc); root.addView(bottomNav())
         val restore = scrollByScreen[screen] ?: 0
         if (restore > 0) sc.post { sc.scrollTo(0, restore) }
-        slideIn(body, act)
+        if (animatedScreens.add(screen)) slideIn(body, act)
         return root
     }
 
@@ -518,12 +520,12 @@ class HomeUi(private val act: Activity) {
         val top = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         }
-        top.addView(avatarView(act, acc, 54))
+        top.addView(avatarView(act, acc, 50))
         val t = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(dp(act, 12), 0, dp(act, 6), 0)
+            setPadding(dp(act, 12), 0, dp(act, 4), 0)
         }
         val nameRow = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -532,16 +534,20 @@ class HomeUi(private val act: Activity) {
             16f, p.ink, bold = true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            // Name takes leftover width and ellipsizes; badge keeps its
+            // intrinsic single-line width (v2.2.2 squeeze fix).
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         nameRow.addView(badge(act, if (current) "Current" else "Inactive",
             if (current) "current" else "inactive").apply {
             (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(act, 8)
         })
         t.addView(nameRow)
-        t.addView(txt("${acc.category} · Muse account", 12.5f, p.sub)
-            .apply { setPadding(0, dp(act, 3), 0, 0) })
+        t.addView(txt("${acc.category} · Muse account", 12.5f, p.sub).apply {
+            setPadding(0, dp(act, 3), 0, 0); maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
         val status = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(act, 4), 0, 0)
@@ -550,19 +556,25 @@ class HomeUi(private val act: Activity) {
         status.addView(txt(
             if (connected(acc)) "  Connected · Session saved"
             else "  Not signed in yet — tap to sign in",
-            12.5f, if (connected(acc)) GREEN else p.sub, bold = connected(acc)))
+            12.5f, if (connected(acc)) GREEN else p.sub, bold = connected(acc)).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
         t.addView(status)
         t.addView(txt("Last active: ${lastActive(acc)} · Keep-Alive: " +
-            if (Store.flag(act, "bgWatch")) "On" else "Off", 12f, p.sub)
-            .apply { setPadding(0, dp(act, 3), 0, 0) })
+            if (Store.flag(act, "bgWatch")) "On" else "Off", 12f, p.sub).apply {
+            setPadding(0, dp(act, 3), 0, 0); maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
         top.addView(t)
-        top.addView(iconButton(act, Icon.EDIT, "Rename ${acc.name}", PURPLE, p.lav, 44) {
+        top.addView(iconButton(act, Icon.EDIT, "Rename ${acc.name}", PURPLE, p.lav, 38) {
             renameAccountDialog(act, acc) { refresh() }
         })
         top.addView(iconButton(act, Icon.MIC, "Voice in ${acc.name}",
-            PASTEL_INKS[1], PASTELS[1], 44) { voice(acc) })
+            PASTEL_INKS[1], PASTELS[1], 38) { voice(acc) })
         top.addView(iconButton(act, Icon.DOTS, "Options for ${acc.name}",
-            p.sub, null, 44) { accountMenu(act, acc, -1) { refresh() } })
+            p.sub, null, 38) { accountMenu(act, acc, -1) { refresh() } })
         c.addView(top)
         return c
     }
@@ -745,8 +757,12 @@ class HomeUi(private val act: Activity) {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             }
             top.addView(avatarView(act, acc, 46))
-            top.addView(txt(acc.name, 16f, p.ink, bold = true)
-                .apply { setPadding(dp(act, 12), 0, 0, 0) })
+            top.addView(txt(acc.name, 16f, p.ink, bold = true).apply {
+                setPadding(dp(act, 12), 0, 0, 0); maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
             c.addView(top)
             c.addView(txt("${acc.category} · " +
                 (if (connected(acc)) "Connected · Session saved" else "Not signed in yet") +
@@ -775,7 +791,9 @@ class HomeUi(private val act: Activity) {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setPadding(dp(act, 12), 0, 0, 0)
             }
-            t.addView(txt(acc.name, 16f, p.ink, bold = true))
+            t.addView(txt(acc.name, 16f, p.ink, bold = true).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            })
             t.addView(txt(when {
                 score >= 85 -> "Healthy — session saved and recently used."
                 score >= 60 -> "Okay — session saved. Open it to refresh activity."
@@ -884,8 +902,12 @@ class HomeUi(private val act: Activity) {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             }
             top.addView(avatarView(act, acc, 44))
-            top.addView(txt(acc.name, 16f, p.ink, bold = true)
-                .apply { setPadding(dp(act, 12), 0, 0, 0) })
+            top.addView(txt(acc.name, 16f, p.ink, bold = true).apply {
+                setPadding(dp(act, 12), 0, 0, 0); maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
             c.addView(top)
             val r = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
             for ((labelText, mins) in listOf("15 min" to 15, "1 hour" to 60, "4 hours" to 240)) {
