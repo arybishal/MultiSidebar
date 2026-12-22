@@ -28,9 +28,14 @@ class KeepAliveService : Service() {
                 "Message watch status is on. New-message alerts need official " +
                 "Muse push, which the web version does not provide."))
             .setContentIntent(open).setOngoing(true).build()
-        if (Build.VERSION.SDK_INT >= 34)
-            startForeground(41, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else startForeground(41, n)
+        try {
+            if (Build.VERSION.SDK_INT >= 34)
+                startForeground(41, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(41, n)
+        } catch (e: Exception) {
+            // FGS refused by OS/MIUI policy: stop quietly, never crash.
+            stopSelf(); return START_NOT_STICKY
+        }
         return START_STICKY
     }
     companion object {
@@ -43,11 +48,14 @@ class KeepAliveService : Service() {
                 "Reminders", NotificationManager.IMPORTANCE_DEFAULT))
         }
         fun sync(ctx: Context) {
-            ensureChannel(ctx)
-            val i = Intent(ctx, KeepAliveService::class.java)
-            if (Store.flag(ctx, "bgWatch")) {
-                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
-            } else ctx.stopService(i)
+            try {
+                ensureChannel(ctx)
+                val i = Intent(ctx, KeepAliveService::class.java)
+                if (Store.flag(ctx, "bgWatch")) {
+                    if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i)
+                    else ctx.startService(i)
+                } else ctx.stopService(i)
+            } catch (e: Exception) { /* keep-alive is best-effort */ }
         }
     }
 }

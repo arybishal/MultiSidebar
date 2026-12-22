@@ -79,7 +79,7 @@ object Store {
         val arr = readRoot(ctx).optJSONArray("accounts") ?: JSONArray()
         val list = mutableListOf<Account>()
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
             list.add(
                 Account(
                     o.getInt("slot"), o.optString("name", "Account"),

@@ -108,3 +108,17 @@ android, kotlin, multi-account, browser. Updater endpoint
 releases/latest verified returning v2.1.0 + APK download URL, so
 older installs now see the update; v2.2.0 (redesign, pending user
 prototype lock) will arrive the same way once released.
+
+## Source pushed 2026-12-23 (v2.2.0)
+37-file UTF-8 snapshot pushed to `main`: commit
+`618ee1fcb68dde8611dc991c7a366521ff06e0f5` (on top of v2.1.0
+9d7691d). Secret scan clean; no keystore/APK/local.properties/
+gradle-wrapper.jar. Binary assets (mascot/launcher PNGs in
+res/drawable-nodpi + mipmap-*, design/*.webp icon samples) cannot
+go through the connector's UTF-8-only snapshot and are NOT on
+GitHub — they are inside the release APK; old
+res/drawable/ic_launcher_foreground.xml remains on remote
+(snapshot has no deletions). Release v2.2.0 + APK upload via
+browser (parent): tag v2.2.0, title Multi Sidebar v2.2.0, notes
+from RELEASE_NOTES_v2.2.0.md, attach MultiSidebar-v2.2.0.apk,
+Latest. Then verify releases/latest returns v2.2.0.

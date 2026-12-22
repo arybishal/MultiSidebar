@@ -107,37 +107,68 @@ fun sectionLabel(ctx: Context, text: String): TextView =
 /** Immersive fullscreen: bars hidden, edge-swipe reveals transiently.
  *  Cutout-safe padding so title never overlaps clock/camera. */
 fun applyFullscreen(activity: Activity, root: View) {
-    val w = activity.window
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        w.attributes = w.attributes.apply {
-            layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    // Non-essential chrome: must never crash launch (MIUI/API variance).
+    try {
+        val w = activity.window
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            w.attributes = w.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
-    }
-    w.setDecorFitsSystemWindows(false)
-    w.statusBarColor = Color.TRANSPARENT
-    w.navigationBarColor = Color.TRANSPARENT
-    val controller = w.insetsController
-    controller?.systemBarsBehavior =
-        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-    controller?.hide(WindowInsets.Type.systemBars())
-    root.setOnApplyWindowInsetsListener { v, insets ->
-        val bars = insets.getInsets(WindowInsets.Type.systemBars())
-        val cut = insets.getInsets(WindowInsets.Type.displayCutout())
-        val gesture = insets.getInsets(WindowInsets.Type.systemGestures())
-        val ime = insets.getInsets(WindowInsets.Type.ime())
-        v.setPadding(maxOf(cut.left, bars.left), maxOf(cut.top, bars.top),
-            maxOf(cut.right, bars.right), maxOf(bars.bottom, gesture.bottom, ime.bottom))
-        insets
-    }
-    root.requestApplyInsets()
+        w.statusBarColor = Color.TRANSPARENT
+        w.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 30) {
+            // setDecorFitsSystemWindows/insetsController/WindowInsets.Type
+            // are API 30+; unguarded they crash API 28-29 (minSdk 28).
+            w.setDecorFitsSystemWindows(false)
+            val controller = w.insetsController
+            controller?.systemBarsBehavior =
+                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsets.Type.systemBars())
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                val cut = insets.getInsets(WindowInsets.Type.displayCutout())
+                val gesture = insets.getInsets(WindowInsets.Type.systemGestures())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(maxOf(cut.left, bars.left), maxOf(cut.top, bars.top),
+                    maxOf(cut.right, bars.right),
+                    maxOf(bars.bottom, gesture.bottom, ime.bottom))
+                insets
+            }
+            root.requestApplyInsets()
+        } else {
+            @Suppress("DEPRECATION")
+            w.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+        }
+    } catch (e: Exception) { /* fullscreen is best-effort */ }
 }
 
 fun rehideBars(activity: Activity) {
-    activity.window.insetsController?.apply {
-        systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        hide(WindowInsets.Type.systemBars())
-    }
+    try {
+        if (Build.VERSION.SDK_INT >= 30) {
+            activity.window.insetsController?.apply {
+                systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsets.Type.systemBars())
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            activity.window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+        }
+    } catch (e: Exception) { /* best-effort */ }
 }
 
 /** Double-back-to-exit guard: first back only warns. */
@@ -373,6 +404,11 @@ fun badge(ctx: Context, text: String, kind: String): TextView {
             else -> rounded(ctx, 999, p.lav)
         }
         setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4))
+        // v2.2.1 crash fix: callers set margins via layoutParams before
+        // addView; label() leaves it null and the cast crashed launch.
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 }
 

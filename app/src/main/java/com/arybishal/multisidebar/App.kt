@@ -16,15 +16,17 @@ import android.webkit.WebView
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        val process = getProcessName() ?: return
-        val marker = ":profile"
-        val idx = process.indexOf(marker)
-        if (idx >= 0) {
-            val slot = process.substring(idx + marker.length).toIntOrNull() ?: return
-            val gen = Store.genForSlot(this, slot)
-            WebView.setDataDirectorySuffix("profile${slot}_g$gen")
-        } else {
-            WebView.disableWebView()
-        }
+        try {
+            val process = getProcessName() ?: return
+            val marker = ":profile"
+            val idx = process.indexOf(marker)
+            if (idx >= 0) {
+                val slot = process.substring(idx + marker.length).toIntOrNull() ?: return
+                val gen = Store.genForSlot(this, slot)
+                WebView.setDataDirectorySuffix("profile${slot}_g$gen")
+            } else {
+                WebView.disableWebView()
+            }
+        } catch (e: Exception) { /* never crash process start */ }
     }
 }

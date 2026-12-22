@@ -18,11 +18,16 @@ class MainActivity : Activity() {
         setContentView(container)
         applyFullscreen(this, container)
         refresh()
-        if (!Store.welcomeSeen(this)) showWelcome(this)
-        Updater.check(this, manual = false)
-        KeepAliveService.sync(this)
-        if (Store.flag(this, "fastPreload"))
-            Store.accounts(this).forEach { Store.genForSlot(this, it.slot) }
+        // Non-essential startup features are guarded individually so none
+        // of them can ever crash launch (v2.2.1).
+        try { if (!Store.welcomeSeen(this)) showWelcome(this) }
+        catch (e: Exception) { }
+        try { Updater.check(this, manual = false) } catch (e: Exception) { }
+        try { KeepAliveService.sync(this) } catch (e: Exception) { }
+        try {
+            if (Store.flag(this, "fastPreload"))
+                Store.accounts(this).forEach { Store.genForSlot(this, it.slot) }
+        } catch (e: Exception) { }
     }
 
     override fun onResume() {

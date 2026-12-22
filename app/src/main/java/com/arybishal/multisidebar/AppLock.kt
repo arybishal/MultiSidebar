@@ -18,8 +18,9 @@ object AppLock {
     private const val VALID_MS = 5 * 60 * 1000L
     private fun file(ctx: Context) = File(ctx.filesDir, "applock.txt")
 
-    fun enabled(ctx: Context): Boolean =
+    fun enabled(ctx: Context): Boolean = try {
         file(ctx).exists() && file(ctx).readText().startsWith("on")
+    } catch (e: Exception) { false }
 
     fun setEnabled(ctx: Context, on: Boolean) {
         if (on) file(ctx).writeText("on:${System.currentTimeMillis()}")
@@ -32,7 +33,9 @@ object AppLock {
 
     fun needsUnlock(ctx: Context): Boolean {
         if (!enabled(ctx)) return false
-        val ts = file(ctx).readText().substringAfter("on:", "0").toLongOrNull() ?: 0L
+        val ts = try {
+            file(ctx).readText().substringAfter("on:", "0").toLongOrNull() ?: 0L
+        } catch (e: Exception) { 0L }
         return System.currentTimeMillis() - ts > VALID_MS
     }
 
