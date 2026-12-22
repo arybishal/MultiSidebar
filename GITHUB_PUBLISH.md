@@ -129,3 +129,9 @@ Latest. Then verify releases/latest returns v2.2.0.
 - Verified read-back: head = `a2572ea`, remote `app/build.gradle.kts` versionName 2.2.1, `keystore` path absent on remote.
 - Excluded: `keystore/`, all `*.apk`, `local.properties`, `gradle-wrapper.jar`, build outputs, binary icon/mascot PNG/WebP assets (UTF-8 snapshot limit; inside release APK).
 - Release creation is the parent browser step: tag `v2.2.1`, notes from `RELEASE_NOTES_v2.2.1.md`, attach `MultiSidebar-v2.2.1.apk`, Latest.
+
+## v2.2.2 source push (2026-12-23)
+- Commit `957e7485b8c32a1c35cb65b639d9dee010fb484f` on `main` (on top of v2.2.1 `a2572ea`), 40 UTF-8 source/doc files, secret scan clean (prose mentions only).
+- Verified read-back: head = 957e7485, remote `app/build.gradle.kts` versionName 2.2.2, `keystore` path absent on remote.
+- Excluded: `keystore/`, `*.apk`, `local.properties`, `gradle-wrapper.jar`, build outputs, binary icon/mascot assets (UTF-8 snapshot limit; inside release APK).
+- First v2.2.2 attempt timed out on approval with nothing pushed; retry succeeded. Release creation is parent's browser step.

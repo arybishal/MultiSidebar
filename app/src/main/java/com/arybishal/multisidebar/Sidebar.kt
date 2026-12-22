@@ -251,7 +251,24 @@ data class SheetItem(val title: String, val sub: String = "",
                      val icon: Icon? = null, val checked: Boolean? = null,
                      val danger: Boolean = false, val action: () -> Unit)
 
-fun showSheet(activity: Activity, title: String, subtitle: String, items: List<SheetItem>) {
+/** ScrollView capped at a fraction of screen height, so long sheet
+ *  content scrolls instead of pushing the action buttons off screen
+ *  (v2.2.3 updater bug: What's-new text hid Download & install). */
+class MaxHeightScrollView(ctx: Context, private val maxFraction: Float = 0.58f) :
+    ScrollView(ctx) {
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val maxH = (resources.displayMetrics.heightPixels * maxFraction).toInt()
+        super.onMeasure(widthSpec,
+            MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST))
+    }
+}
+
+/** Bottom sheet: fixed header, scrollable body (subtitle + items,
+ *  height-capped), STICKY bottom action bar that is always visible —
+ *  primary gradient button (when given) + Cancel/Later. Long content
+ *  can never push the actions off screen. */
+fun showSheet(activity: Activity, title: String, subtitle: String, items: List<SheetItem>,
+              primary: SheetItem? = null, cancelLabel: String = "Cancel") {
     val ctx = activity
     val dialog = Dialog(activity)
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -289,9 +306,10 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
         }
     })
     root.addView(label(ctx, title, 17f, pal(ctx).ink, bold = true))
-    if (subtitle.isNotBlank()) root.addView(label(ctx, subtitle, 13f, pal(ctx).sub)
-        .apply { setPadding(0, dp(ctx, 4), 0, dp(ctx, 6)) })
+    // Body scrolls (subtitle + items); header and actions stay fixed.
     val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    if (subtitle.isNotBlank()) list.addView(label(ctx, subtitle, 13f, pal(ctx).sub)
+        .apply { setPadding(0, dp(ctx, 4), 0, dp(ctx, 6)) })
     for ((idx, item) in items.withIndex()) {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -325,16 +343,40 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
         list.addView(row)
         if (idx < items.size - 1) list.addView(divider(ctx))
     }
-    root.addView(ScrollView(ctx).apply {
-        addView(list); isVerticalScrollBarEnabled = false
+    root.addView(MaxHeightScrollView(ctx).apply {
+        addView(list); isVerticalScrollBarEnabled = true
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     })
-    root.addView(actionButton(ctx, "Cancel") { dialog.dismiss() }.apply {
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(ctx, 12) }
-    })
+    // Sticky action bar: always visible above the gesture area
+    // (applySheetWindow adds the bottom inset padding to root).
+    if (primary != null) {
+        val bar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 14) }
+        }
+        bar.addView(actionButton(ctx, cancelLabel) { dialog.dismiss() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { rightMargin = dp(ctx, 10) }
+        })
+        bar.addView(actionButton(ctx, primary.title, true, primary.icon) {
+            dialog.dismiss(); primary.action()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f)
+        })
+        root.addView(bar)
+    } else {
+        root.addView(actionButton(ctx, cancelLabel) { dialog.dismiss() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 12) }
+        })
+    }
     dialog.setContentView(root)
     dialog.show()
     dialog.window?.apply {
@@ -349,7 +391,9 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
 
 fun showInfoSheet(activity: Activity, title: String, body: String,
                   button: String = "Got it", onDone: () -> Unit = {}) {
-    showSheet(activity, title, body, listOf(SheetItem(button, icon = Icon.CHECK) { onDone() }))
+    showSheet(activity, title, body, emptyList(),
+        primary = SheetItem(button, icon = Icon.CHECK) { onDone() },
+        cancelLabel = "Close")
 }
 
 /** Custom input sheet (add / rename) with category picker. */

@@ -1,13 +1,18 @@
 package com.arybishal.multisidebar
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.app.ProgressDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONObject
@@ -36,7 +41,9 @@ object Updater {
         val version: String,
         val notes: String,
         val apkUrl: String,
-        val apkName: String
+        val apkName: String,
+        val pageUrl: String = ""
+
     )
 
     fun currentVersion(ctx: Context): String = try {
@@ -59,9 +66,11 @@ object Updater {
             }
             if (System.currentTimeMillis() - last < CHECK_THROTTLE_MS) return
         }
-        if (manual) {
-            Toast.makeText(activity, "Checking for updates…", Toast.LENGTH_SHORT).show()
-        }
+        // Keep a handle so the toast is cancelled before any sheet
+        // shows — it must never overlap the sheet's action buttons.
+        val checkingToast = if (manual) Toast.makeText(
+            activity, "Checking for updates…", Toast.LENGTH_SHORT
+        ).apply { show() } else null
         thread {
             val release = try {
                 fetchLatest()
@@ -69,6 +78,7 @@ object Updater {
                 null
             }
             activity.runOnUiThread {
+                checkingToast?.cancel()
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 if (release == null) {
                     if (manual) Toast.makeText(
@@ -129,7 +139,8 @@ object Updater {
                         version = version,
                         notes = json.optString("body"),
                         apkUrl = a.optString("browser_download_url"),
-                        apkName = name
+                        apkName = name,
+                        pageUrl = json.optString("html_url")
                     )
                 }
             }
@@ -159,7 +170,14 @@ object Updater {
         val lines = notes.lines()
             .map { it.trim().trimStart('#', '-', '*', '•', ' ').replace("**", "") }
             .map { it.replace(Regex("^\\d+[.)]\\s*"), "") }
-            .filter { it.isNotBlank() && !it.startsWith("http") }
+            .filter {
+                it.isNotBlank() && !it.startsWith("http") &&
+                    // Drop the markdown title ("# Multi Sidebar vX") —
+                    // the sheet title already says the version — and the
+                    // Install footer, which is not a feature.
+                    !it.matches(Regex("(?i)multi sidebar v[0-9.]+")) &&
+                    !it.startsWith("Install:", ignoreCase = true)
+            }
         if (lines.isEmpty()) return "Improvements and fixes."
         return lines.mapIndexed { i, line -> "${i + 1}. $line" }.joinToString("\n")
     }
@@ -169,11 +187,11 @@ object Updater {
             "You have v$current.\n\nWhat's new:\n" + numberedNotes(release.notes) +
                 "\n\nThe update installs over this app — no uninstall, " +
                 "your accounts and logins stay as they are.",
-            listOf(
-                SheetItem("Download & install", "Logins kept", Icon.DOWNLOAD) {
-                    downloadAndInstall(activity, release)
-                },
-                SheetItem("Later", "", Icon.CLOCK) {}))
+            emptyList(),
+            primary = SheetItem("Download & Install", "Logins kept", Icon.DOWNLOAD) {
+                downloadAndInstall(activity, release)
+            },
+            cancelLabel = "Later")
     }
 
     private fun downloadAndInstall(activity: Activity, release: Release) {
@@ -184,7 +202,8 @@ object Updater {
                 "Android needs your permission once so Multi Sidebar can " +
                     "install its own updates. Turn on \"Allow from this " +
                     "source\", come back, and tap Check for updates again.",
-                listOf(SheetItem("Open settings", "", Icon.GEAR) {
+                emptyList(),
+                primary = SheetItem("Open settings", "", Icon.GEAR) {
                     try {
                         activity.startActivity(
                             Intent(
@@ -200,19 +219,56 @@ object Updater {
                             Toast.LENGTH_LONG
                         ).show()
                     }
-                }, SheetItem("Cancel", "", Icon.CLOSE) {}))
+                })
             return
         }
 
-        @Suppress("DEPRECATION")
-        val progress = ProgressDialog(activity).apply {
-            setTitle("Downloading v${release.version}")
-            setMessage("Please wait…")
-            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
-            max = 100
-            setCancelable(false)
-            show()
+        // Download sheet in the Option 6 design: % progress + Cancel,
+        // sticky at the bottom like every other sheet.
+        val ctx = activity
+        var cancelled = false
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCancelable(false)
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadii = floatArrayOf(
+                    dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(),
+                    dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(), 0f, 0f, 0f, 0f)
+                setColor(pal(ctx).card)
+            }
+            setPadding(dp(ctx, 20), dp(ctx, 18), dp(ctx, 20), dp(ctx, 16))
         }
+        root.addView(label(ctx, "Downloading v${release.version}", 17f, pal(ctx).ink, bold = true))
+        val pctLabel = label(ctx, "Starting…", 13f, pal(ctx).sub)
+            .apply { setPadding(0, dp(ctx, 6), 0, dp(ctx, 10)) }
+        root.addView(pctLabel)
+        val bar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(PURPLE)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 8))
+        }
+        root.addView(bar)
+        root.addView(actionButton(ctx, "Cancel") {
+            cancelled = true; dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 16) }
+        })
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setBackgroundDrawableResource(android.R.color.transparent)
+        }
+        applySheetWindow(dialog.window, root)
+
         thread {
             try {
                 val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
@@ -232,14 +288,22 @@ object Updater {
                         out.outputStream().use { output ->
                             val buffer = ByteArray(64 * 1024)
                             var done = 0L
+                            var lastPct = -1
                             while (true) {
+                                if (cancelled) throw IllegalStateException("cancelled")
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 output.write(buffer, 0, read)
                                 done += read
                                 if (total > 0) {
                                     val pct = (done * 100 / total).toInt()
-                                    activity.runOnUiThread { progress.progress = pct }
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        activity.runOnUiThread {
+                                            bar.progress = pct
+                                            pctLabel.text = "$pct% downloaded"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -247,19 +311,36 @@ object Updater {
                 } finally {
                     conn.disconnect()
                 }
+                if (cancelled) return@thread
                 if (out.length() == 0L) throw IllegalStateException("Empty download")
                 activity.runOnUiThread {
-                    progress.dismiss()
+                    if (dialog.isShowing) dialog.dismiss()
                     install(activity, out)
                 }
             } catch (e: Exception) {
+                if (cancelled) return@thread
                 activity.runOnUiThread {
-                    progress.dismiss()
-                    Toast.makeText(
-                        activity,
-                        "Download failed. Check your internet and try again.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    if (dialog.isShowing) dialog.dismiss()
+                    showSheet(activity, "Download failed",
+                        "Check your internet and try again. You can also " +
+                            "download the update in your browser and install " +
+                            "it over this app — logins are kept either way.",
+                        listOf(SheetItem("Open in browser", "GitHub release page",
+                            Icon.GLOBE) {
+                            try {
+                                activity.startActivity(Intent(Intent.ACTION_VIEW,
+                                    Uri.parse(release.pageUrl.ifBlank { release.apkUrl })))
+                            } catch (ex: Exception) {
+                                Toast.makeText(activity,
+                                    "Could not open the browser",
+                                    Toast.LENGTH_LONG).show()
+                            }
+                        }),
+                        primary = SheetItem("Retry", "", Icon.REFRESH) {
+                            downloadAndInstall(activity, release)
+                        },
+                        cancelLabel = "Later")
                 }
             }
         }
