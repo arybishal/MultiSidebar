@@ -1,0 +1,69 @@
+package com.arybishal.multisidebar
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.widget.FrameLayout
+import android.widget.Toast
+
+/** Home dashboard: accounts, settings, more (video-matched structure). */
+class MainActivity : Activity() {
+    private lateinit var container: FrameLayout
+    private val home = HomeUi(this)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        container = FrameLayout(this)
+        setContentView(container)
+        refresh()
+        if (!Store.welcomeSeen(this)) showWelcome(this)
+        Updater.check(this, manual = false)
+        KeepAliveService.sync(this)
+        if (Store.flag(this, "fastPreload"))
+            Store.accounts(this).forEach { Store.genForSlot(this, it.slot) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppLock.check(this)
+        refresh()
+    }
+
+    fun refresh() {
+        if (!::container.isInitialized) return
+        container.removeAllViews()
+        container.addView(home.root())
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri: Uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        try {
+            when (requestCode) {
+                REQ_EXPORT -> {
+                    contentResolver.openOutputStream(uri)?.use {
+                        it.write(Store.exportJson(this).toByteArray())
+                    }
+                    Toast.makeText(this, "Backup exported (no logins included)",
+                        Toast.LENGTH_LONG).show()
+                }
+                REQ_IMPORT -> {
+                    val text = contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.readText() ?: ""
+                    val ok = Store.importJson(this, text)
+                    Toast.makeText(this,
+                        if (ok) "Backup imported" else "That file is not a Multi Sidebar backup",
+                        Toast.LENGTH_LONG).show()
+                    refresh()
+                }
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    companion object { const val REQ_EXPORT = 7001; const val REQ_IMPORT = 7002 }
+}

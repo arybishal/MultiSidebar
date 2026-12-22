@@ -1,0 +1,77 @@
+package com.arybishal.multisidebar
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import java.io.File
+
+/**
+ * Optional app lock using the phone's own screen lock (PIN / pattern /
+ * fingerprint via the system credential prompt). State is a small file so
+ * every profile process sees the same setting. An unlock stays valid for
+ * 5 minutes across account switches.
+ */
+object AppLock {
+    private const val VALID_MS = 5 * 60 * 1000L
+    private fun file(ctx: Context) = File(ctx.filesDir, "applock.txt")
+
+    fun enabled(ctx: Context): Boolean =
+        file(ctx).exists() && file(ctx).readText().startsWith("on")
+
+    fun setEnabled(ctx: Context, on: Boolean) {
+        if (on) file(ctx).writeText("on:${System.currentTimeMillis()}")
+        else file(ctx).delete()
+    }
+
+    fun markUnlocked(ctx: Context) {
+        if (enabled(ctx)) file(ctx).writeText("on:${System.currentTimeMillis()}")
+    }
+
+    fun needsUnlock(ctx: Context): Boolean {
+        if (!enabled(ctx)) return false
+        val ts = file(ctx).readText().substringAfter("on:", "0").toLongOrNull() ?: 0L
+        return System.currentTimeMillis() - ts > VALID_MS
+    }
+
+    fun check(activity: Activity) {
+        if (needsUnlock(activity) && activity !is LockActivity) {
+            activity.startActivity(Intent(activity, LockActivity::class.java))
+        }
+    }
+}
+
+class LockActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!AppLock.needsUnlock(this)) { finish(); return }
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        @Suppress("DEPRECATION")
+        val intent = km.createConfirmDeviceCredentialIntent(
+            "Multi Sidebar locked", "Unlock to open your accounts"
+        )
+        if (intent == null) {
+            AppLock.markUnlocked(this); finish(); return
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, 2001)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode == RESULT_OK) {
+            AppLock.markUnlocked(this)
+            finish()
+        } else {
+            Toast.makeText(this, "Locked", Toast.LENGTH_SHORT).show()
+            moveTaskToBack(true)
+            finish()
+        }
+    }
+}
+
+/** Settings live in Sidebar.kt as a black/white bottom sheet. */
+fun appSettingsDialog(activity: Activity) = showSettings(activity)
