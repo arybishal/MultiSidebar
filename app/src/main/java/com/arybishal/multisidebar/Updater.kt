@@ -100,10 +100,11 @@ object Updater {
                 }
                 val dismissedVersion = parts.getOrElse(2) { "" }
                 val dismissedAt = parts.getOrElse(3) { "0" }.toLongOrNull() ?: 0L
+                val skippedVersion = parts.getOrElse(4) { "" }
                 try {
                     stateFile(ctx).writeText(
                         "${System.currentTimeMillis()}:${release.version}" +
-                            ":$dismissedVersion:$dismissedAt"
+                            ":$dismissedVersion:$dismissedAt:$skippedVersion"
                     )
                 } catch (e: Exception) { /* throttle file is best-effort */ }
 
@@ -115,7 +116,11 @@ object Updater {
                         // Settings always shows it.
                         val nagging = dismissedVersion == release.version &&
                             System.currentTimeMillis() - dismissedAt < 24 * 60 * 60 * 1000L
-                        if (manual || !nagging) {
+                        // Skip this version: never auto-popup for it
+                        // again; a newer version pops normally. Manual
+                        // Settings check always shows it.
+                        val skipped = skippedVersion == release.version
+                        if (manual || (!nagging && !skipped)) {
                             try {
                                 showUpdateDialog(activity, current, release)
                             } catch (e: Exception) { /* never block launch */ }
@@ -197,11 +202,24 @@ object Updater {
     }
 
     private fun recordDismiss(ctx: Context, version: String) {
+        // Update later: remind again next day / later launch.
         try {
             val parts = stateFile(ctx).readText().split(":")
             val last = parts.getOrElse(0) { System.currentTimeMillis().toString() }
+            val skipped = parts.getOrElse(4) { "" }
             stateFile(ctx).writeText(
-                "$last:$version:$version:${System.currentTimeMillis()}")
+                "$last:$version:$version:${System.currentTimeMillis()}:$skipped")
+        } catch (e: Exception) { /* best-effort */ }
+    }
+
+    private fun recordSkip(ctx: Context, version: String) {
+        try {
+            val parts = stateFile(ctx).readText().split(":")
+            val last = parts.getOrElse(0) { System.currentTimeMillis().toString() }
+            val dismissed = parts.getOrElse(2) { "" }
+            val dismissedAt = parts.getOrElse(3) { "0" }
+            stateFile(ctx).writeText(
+                "$last:$version:$dismissed:$dismissedAt:$version")
         } catch (e: Exception) { /* best-effort */ }
     }
 
@@ -248,9 +266,6 @@ object Updater {
             "v$current  →  v${release.version} · logins kept",
             12.5f, PURPLE, bold = true).apply { setPadding(0, dp(ctx, 2), 0, 0) })
         head.addView(ht)
-        head.addView(iconButton(ctx, Icon.CLOSE, "Later", p.sub, p.lav, 38) {
-            recordDismiss(ctx, release.version); dialog.dismiss()
-        })
         root.addView(head)
         root.addView(label(ctx, "What's new", 13f, p.sub, bold = true)
             .apply { setPadding(0, dp(ctx, 14), 0, dp(ctx, 6)) })
@@ -288,26 +303,38 @@ object Updater {
         root.addView(label(ctx,
             "Installs over this app — no uninstall, accounts stay signed in.",
             12f, p.sub).apply { setPadding(0, dp(ctx, 10), 0, 0) })
-        // Sticky buttons.
+        // Exactly 3 options (v2.2.7): Update now (full-width primary),
+        // then Update later | Skip this version — clean, not cramped.
+        root.addView(actionButton(ctx, "Update now", true, Icon.DOWNLOAD) {
+            dialog.dismiss(); downloadAndInstall(activity, release)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 14) }
+        })
         val bar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(ctx, 14) }
+            ).apply { topMargin = dp(ctx, 10) }
         }
-        bar.addView(actionButton(ctx, "Later") {
+        bar.addView(actionButton(ctx, "Update later") {
             recordDismiss(ctx, release.version); dialog.dismiss()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             ).apply { rightMargin = dp(ctx, 10) }
         })
-        bar.addView(actionButton(ctx, "Download & Install", true, Icon.DOWNLOAD) {
-            dialog.dismiss(); downloadAndInstall(activity, release)
+        bar.addView(actionButton(ctx, "Skip this version") {
+            recordSkip(ctx, release.version); dialog.dismiss()
+            Toast.makeText(ctx,
+                "v${release.version} skipped — Settings check still shows it",
+                Toast.LENGTH_LONG).show()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.7f)
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f)
         })
         root.addView(bar)
         dialog.setOnCancelListener { recordDismiss(ctx, release.version) }
@@ -443,6 +470,7 @@ object Updater {
                 }
                 if (cancelled) return@thread
                 if (out.length() == 0L) throw IllegalStateException("Empty download")
+                verifyApk(activity, out, release)
                 activity.runOnUiThread {
                     if (dialog.isShowing) dialog.dismiss()
                     install(activity, out)
@@ -474,6 +502,28 @@ object Updater {
                 }
             }
         }
+    }
+
+    /** Security: downloaded APK must be this app, newer, same signer. */
+    private fun verifyApk(ctx: Context, apk: File, release: Release) {
+        val pm = ctx.packageManager
+        val flags = android.content.pm.PackageManager
+            .GET_SIGNING_CERTIFICATES
+        val archive = pm.getPackageArchiveInfo(apk.absolutePath, flags)
+            ?: throw IllegalStateException("Downloaded file is not an app")
+        require(archive.packageName == ctx.packageName) {
+            "Update package mismatch"
+        }
+        val newCode = archive.longVersionCode
+        val curCode = pm.getPackageInfo(ctx.packageName, 0).longVersionCode
+        require(newCode > curCode) { "Update is not newer" }
+        fun certs(info: android.content.pm.PackageInfo): Set<String> =
+            info.signingInfo?.apkContentsSigners
+                ?.map { it.toByteArray().contentHashCode().toString() }
+                ?.toSet() ?: emptySet()
+        val mine = certs(pm.getPackageInfo(ctx.packageName, flags))
+        require(mine.isNotEmpty() && certs(archive).intersect(mine)
+            .isNotEmpty()) { "Update signing key mismatch" }
     }
 
     private fun install(activity: Activity, apk: File) {

@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Message
@@ -449,6 +450,12 @@ abstract class ProfileActivity : Activity() {
         s.databaseEnabled = true
         s.allowFileAccess = false
         s.allowContentAccess = false
+        @Suppress("DEPRECATION")
+        s.allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        s.allowUniversalAccessFromFileURLs = false
+        s.setGeolocationEnabled(false)
+        if (Build.VERSION.SDK_INT >= 26) s.safeBrowsingEnabled = true
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         s.mediaPlaybackRequiresUserGesture = false
         s.setSupportMultipleWindows(true)
@@ -463,6 +470,12 @@ abstract class ProfileActivity : Activity() {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(wv, true)
         }
+        // Renderer important while visible, waived in background so
+        // warm tabs do not hold memory pressure (API 26+).
+        try {
+            wv.setRendererPriorityPolicy(
+                WebView.RENDERER_PRIORITY_IMPORTANT, true)
+        } catch (e: Exception) { }
         wv.webViewClient = ShellClient()
         wv.webChromeClient = ShellChrome()
         wv.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
@@ -763,7 +776,9 @@ abstract class ProfileActivity : Activity() {
             else -> {
                 // One back never exits: return Home, session stays saved.
                 startActivity(Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    // Keep profile WebViews warm behind Home (no reload
+                    // on return); sessions are flushed in onPause.
+                    addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 })
             }

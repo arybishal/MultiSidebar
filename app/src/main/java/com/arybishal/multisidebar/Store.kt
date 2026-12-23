@@ -40,15 +40,26 @@ object Store {
 
     private fun file(ctx: Context) = File(ctx.filesDir, "accounts.json")
 
+    // Perf (v2.2.7): cache parsed root; re-read only when the file
+    // changed on disk (mtime+length), so profile-process writes are
+    // still seen. Previously every flag/account lookup re-read and
+    // re-parsed the JSON on the main thread — a lag source.
+    private var cachedRoot: JSONObject? = null
+    private var cachedStamp: String = ""
+
     @Synchronized
     private fun readRoot(ctx: Context): JSONObject {
         val f = file(ctx)
         if (!f.exists()) return defaultRoot()
-        return try {
+        val stamp = "${f.lastModified()}:${f.length()}"
+        cachedRoot?.let { if (stamp == cachedStamp) return it }
+        val parsed = try {
             JSONObject(f.readText())
         } catch (e: Exception) {
             defaultRoot()
         }
+        cachedRoot = parsed; cachedStamp = stamp
+        return parsed
     }
 
     private fun defaultRoot(): JSONObject {
@@ -68,6 +79,7 @@ object Store {
 
     @Synchronized
     private fun writeRoot(ctx: Context, root: JSONObject) {
+        cachedRoot = root; cachedStamp = "" // force stamp refresh
         val tmp = File(ctx.filesDir, "accounts.json.tmp")
         tmp.writeText(root.toString())
         if (!tmp.renameTo(file(ctx))) {

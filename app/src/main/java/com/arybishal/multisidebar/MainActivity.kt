@@ -17,13 +17,23 @@ class MainActivity : Activity() {
         container = FrameLayout(this)
         setContentView(container)
         applyFullscreen(this, container)
+        if (AppLock.enabled(this)) window.addFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE)
         refresh()
-        // Non-essential startup features are guarded individually so none
-        // of them can ever crash launch (v2.2.1).
-        try { if (!Store.welcomeSeen(this)) showWelcome(this) }
-        catch (e: Exception) { }
-        try { Updater.check(this, manual = false) } catch (e: Exception) { }
-        try { KeepAliveService.sync(this) } catch (e: Exception) { }
+        // Non-essential startup deferred off the first frame (perf)
+        // and guarded individually so none can crash launch (v2.2.1).
+        container.postDelayed({
+            try {
+                when {
+                    !Store.welcomeSeen(this) -> showWelcome(this)
+                    !Store.flag(this, "permSetupSeen") ->
+                        home.openScreen("Permissions")
+                }
+            } catch (e: Exception) { }
+            try { Updater.check(this, manual = false) }
+            catch (e: Exception) { }
+            try { KeepAliveService.sync(this) } catch (e: Exception) { }
+        }, 700)
         try {
             if (Store.flag(this, "fastPreload"))
                 Store.accounts(this).forEach { Store.genForSlot(this, it.slot) }
@@ -77,11 +87,85 @@ class MainActivity : Activity() {
                         Toast.LENGTH_LONG).show()
                     refresh()
                 }
+                REQ_FULL_EXPORT -> {
+                    val pw = pendingBackupPassword
+                    pendingBackupPassword = null
+                    if (pw == null) return
+                    Toast.makeText(this, "Making encrypted full backup…",
+                        Toast.LENGTH_LONG).show()
+                    Thread {
+                        try {
+                            val r = contentResolver.openOutputStream(uri)
+                                ?.use { FullBackup.export(this, pw, it) }
+                            runOnUiThread {
+                                Toast.makeText(this,
+                                    "Full backup exported: ${r?.profiles} " +
+                                        "account spaces, ${r?.files} files" +
+                                        if ((r?.skipped ?: 0) > 0)
+                                            " (${r?.skipped} locked files skipped)"
+                                        else "",
+                                    Toast.LENGTH_LONG).show()
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                Toast.makeText(this,
+                                    "Full backup failed: ${e.message}",
+                                    Toast.LENGTH_LONG).show()
+                            }
+                        } finally { pw.fill(' ') }
+                    }.start()
+                }
+                REQ_FULL_IMPORT -> {
+                    backupPasswordSheet(this, "Enter backup password",
+                        "Type the password set when this backup was made. " +
+                            "Import replaces current accounts and logins " +
+                            "with the backup, then the app restarts.",
+                        confirm = false, positive = "Import") { pw ->
+                        Toast.makeText(this, "Restoring full backup…",
+                            Toast.LENGTH_LONG).show()
+                        Thread {
+                            try {
+                                val r = contentResolver.openInputStream(uri)
+                                    ?.use { FullBackup.import(this, pw, it) }
+                                runOnUiThread {
+                                    Toast.makeText(this,
+                                        "Restored ${r?.profiles} account " +
+                                            "spaces — restarting app",
+                                        Toast.LENGTH_LONG).show()
+                                    restartApp()
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    Toast.makeText(this,
+                                        "Import failed (wrong password or " +
+                                            "bad file): ${e.message}",
+                                        Toast.LENGTH_LONG).show()
+                                }
+                            } finally { pw.fill(' ') }
+                        }.start()
+                    }
+                }
             }
         } catch (e: Exception) {
             Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
-    companion object { const val REQ_EXPORT = 7001; const val REQ_IMPORT = 7002 }
+    private fun restartApp() {
+        try {
+            startActivity(Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            })
+            finishAffinity()
+            android.os.Process.killProcess(android.os.Process.myPid())
+        } catch (e: Exception) { refresh() }
+    }
+
+    companion object {
+        const val REQ_EXPORT = 7001; const val REQ_IMPORT = 7002
+        const val REQ_FULL_EXPORT = 7003; const val REQ_FULL_IMPORT = 7004
+        /** In-memory only, cleared after use — never stored/logged. */
+        @Volatile var pendingBackupPassword: CharArray? = null
+    }
 }

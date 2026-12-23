@@ -61,12 +61,16 @@ class HomeUi(private val act: Activity) {
     private val animatedScreens = mutableSetOf<String>()
 
     fun root(): View {
-        val root = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(p.bg)
-        }
+        // v2.2.7: FrameLayout so the navbar floats OVER the scrolling
+        // content — no wrapper background band/strip behind the pill
+        // (user screenshot: "nav bar paxadi ko teo bg hatauna paryo").
+        // Page lavender extends seamlessly to the bottom edge and
+        // content scrolls behind the pill.
+        val root = FrameLayout(act).apply { setBackgroundColor(p.bg) }
         val sc = ScrollView(act).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT)
             isVerticalScrollBarEnabled = false
         }
         scroll = sc
@@ -91,10 +95,10 @@ class HomeUi(private val act: Activity) {
         val body = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             // v2.2.4: header near the top edge (status area used, not
-            // wasted); generous bottom padding so the last card scrolls
-            // fully clear of the floating navbar instead of peeking cut
-            // behind it.
-            setPadding(dp(act, 16), dp(act, 10), dp(act, 16), dp(act, 36))
+            // wasted). v2.2.7: bottom padding clears the floating
+            // navbar overlay (pill ~68dp + margins) so the last card
+            // scrolls fully visible above it.
+            setPadding(dp(act, 16), dp(act, 10), dp(act, 16), dp(act, 118))
         }
         sc.clipToPadding = false
         when (screen) {
@@ -112,7 +116,13 @@ class HomeUi(private val act: Activity) {
             "Sounds" -> sounds(body)
             "Automation" -> automation(body)
         }
-        sc.addView(body); root.addView(sc); root.addView(bottomNav())
+        sc.addView(body); root.addView(sc)
+        root.addView(bottomNav().apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM)
+        })
         val restore = scrollByScreen[screen] ?: 0
         if (restore > 0) sc.post { sc.scrollTo(0, restore) }
         if (animatedScreens.add(screen)) slideIn(body, act)
@@ -122,6 +132,7 @@ class HomeUi(private val act: Activity) {
     private fun saveScroll() { scroll?.let { scrollByScreen[screen] = it.scrollY } }
     private fun refresh() { saveScroll(); (act as? MainActivity)?.refresh() }
     private fun go(s: String) { saveScroll(); screen = s; (act as? MainActivity)?.refresh() }
+    fun openScreen(s: String) { screen = s; (act as? MainActivity)?.refresh() }
 
     /** One back never exits: sub-screen -> parent/Home, Home -> double-back. */
     fun handleBack(): Boolean {
@@ -568,16 +579,19 @@ class HomeUi(private val act: Activity) {
         }
         status.addView(statusDot(act, connected(acc)))
         status.addView(txt(
-            if (connected(acc)) "  Connected · Session saved"
-            else "  Not signed in yet — tap to sign in",
+            // v2.2.7: short labels — pencil+mic+menu squeeze the text
+            // column, long lines ellipsized ugly ("Connected · Sessio…").
+            if (connected(acc)) "  Connected"
+            else "  Not signed in",
             12.5f, if (connected(acc)) GREEN else p.sub, bold = connected(acc)).apply {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         t.addView(status)
-        t.addView(txt("Last active: ${lastActive(acc)} · Keep-Alive: " +
-            if (Store.flag(act, "bgWatch")) "On" else "Off", 12f, p.sub).apply {
+        t.addView(txt(
+            if (acc.lastActive == 0L) "Not opened yet"
+            else "Active ${lastActive(acc)}", 12f, p.sub).apply {
             setPadding(0, dp(act, 3), 0, 0); maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
@@ -1505,41 +1519,114 @@ class HomeUi(private val act: Activity) {
         }
     }
 
+    /** Permission setup (v2.2.7): shown once on first open (skippable),
+     *  re-openable in Settings. ONE implementation/entry point. Only
+     *  permissions a real feature uses are requested. */
     private fun permissions(body: LinearLayout) {
         rowIndex = 0
-        screenTitle(body, "Camera and all access", "", "Settings")
-        fun status(perm: String) =
-            if (act.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED)
-                "Allowed" else "Not allowed"
-        body.addView(row("Microphone: ${status(Manifest.permission.RECORD_AUDIO)}",
-            "Voice notes inside Muse", Icon.MIC) {
-            act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7101)
-            refresh() })
-        body.addView(row("Camera: ${status(Manifest.permission.CAMERA)}",
-            "Photos inside Muse", Icon.EYE) {
-            act.requestPermissions(arrayOf(Manifest.permission.CAMERA), 7103)
-            refresh() })
+        screenTitle(body, "Permissions & background",
+            "Only what the app really needs. Skip anything — you can " +
+                "change it later here in Settings.", "Settings")
+        fun status(ok: Boolean) = if (ok) "✓ Allowed" else "Tap to allow"
+        fun granted(perm: String) =
+            act.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
         if (Build.VERSION.SDK_INT >= 33)
             body.addView(row(
-                "Notifications: ${status(Manifest.permission.POST_NOTIFICATIONS)}",
-                "Reminders and watch status", Icon.BELL) {
+                "Notifications: ${status(granted(Manifest.permission.POST_NOTIFICATIONS))}",
+                "Reminders, keep-alive status and update alerts", Icon.BELL) {
                 act.requestPermissions(
                     arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7102)
                 refresh() })
         body.addView(row(
-            "Battery: ${if (batteryUnrestricted()) "Unrestricted" else "Optimised"}",
-            "For background watch", Icon.BOLT) { batterySettings() })
+            "Microphone: ${status(granted(Manifest.permission.RECORD_AUDIO))}",
+            "Only for voice inside your Muse chats", Icon.MIC) {
+            act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7101)
+            refresh() })
+        body.addView(row(
+            "Camera: ${status(granted(Manifest.permission.CAMERA))}",
+            "Only for photo upload inside your Muse chats", Icon.EYE) {
+            act.requestPermissions(arrayOf(Manifest.permission.CAMERA), 7103)
+            refresh() })
+        body.addView(row("Files: no permission needed ✓",
+            "Backup import/export and downloads use the system file " +
+                "picker — the app never gets broad storage access",
+            Icon.BOOK) { })
+        body.addView(row(
+            "Install updates: ${status(act.packageManager.canRequestPackageInstalls())}",
+            "Lets the app install its own updates from GitHub", Icon.DOWNLOAD) {
+            try {
+                act.startActivity(Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + act.packageName)))
+            } catch (e: Exception) { }
+        })
+        val unrestricted = batteryUnrestricted()
+        body.addView(row(
+            "Background activity: ${if (unrestricted) "✓ Unrestricted" else "⚠ Restricted"}",
+            if (unrestricted)
+                "Keep-alive can run; account sessions stay ready"
+            else
+                "WARNING: battery optimisation may stop keep-alive and " +
+                    "pause account sessions in background. Tap to fix. " +
+                    "On Xiaomi also enable Autostart for this app in " +
+                    "phone Settings → Apps.",
+            Icon.BOLT) { batterySettings() })
+        body.addView(row("Phone / contacts: not needed ✓",
+            "No feature uses your phone number, calls or contacts, so " +
+                "the app never asks — better for privacy", Icon.SHIELD) { })
         body.addView(row("All app settings", "System settings page", Icon.GEAR) {
             act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:" + act.packageName)))
         })
+        body.addView(btn("Done", true, Icon.CHECK) {
+            Store.setFlag(act, "permSetupSeen", true); go("Home")
+        })
+        body.addView(btn("Skip for now", false) {
+            Store.setFlag(act, "permSetupSeen", true); go("Home")
+        })
     }
 
     private fun backup(body: LinearLayout) {
-        screenTitle(body, "Backup",
-            "Exports account names, categories, settings, prompts and quick " +
-                "messages as JSON. It never includes logins, cookies or " +
-                "passwords — sign-in always happens on muse.ai.", "Settings")
+        screenTitle(body, "Backup", "", "Settings")
+        // v2.2.7 encrypted full backup incl. logged-in accounts.
+        val warn = card(20)
+        warn.addView(txt("Full backup — with logins", 16f, p.ink, bold = true))
+        warn.addView(txt(
+            "Exports ALL accounts with their saved logins (cookies, " +
+                "storage, cache), settings, prompts and Library into one " +
+                "encrypted file. Import restores everything logged-in.\n\n" +
+                "WARNING: this file is like your login keys. It is " +
+                "encrypted with a password you set — keep the file private, " +
+                "and if you forget the password it can NEVER be restored. " +
+                "Account tabs close during export/import.",
+            13f, p.sub).apply { setPadding(0, dp(act, 6), 0, dp(act, 6)) })
+        body.addView(warn)
+        body.addView(btn("Export full backup (encrypted)", true, Icon.DOWNLOAD) {
+            backupPasswordSheet(act, "Set backup password",
+                "This password encrypts the backup file. Without it the " +
+                    "backup cannot be opened — not even by us. Keep it safe.",
+                confirm = true, positive = "Export") { pw ->
+                MainActivity.pendingBackupPassword = pw
+                act.startActivityForResult(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        type = "application/octet-stream"
+                        putExtra(Intent.EXTRA_TITLE,
+                            "multi-sidebar-full-backup.msbackup")
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                    }, MainActivity.REQ_FULL_EXPORT)
+            }
+        })
+        body.addView(btn("Import full backup (restore logins)", false, Icon.UPLOAD) {
+            act.startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "*/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }, MainActivity.REQ_FULL_IMPORT)
+        })
+        body.addView(txt(
+            "Settings-only backup (no logins): account names, categories, " +
+                "settings, prompts and quick messages as JSON.",
+            13f, p.sub).apply { setPadding(dp(act, 4), dp(act, 14), dp(act, 4), dp(act, 2)) })
         body.addView(btn("Export backup file", true, Icon.DOWNLOAD) {
             act.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 type = "application/json"
@@ -1562,15 +1649,14 @@ class HomeUi(private val act: Activity) {
     }
 
     private fun bottomNav(): View {
-        // v2.2.4: proper floating pill — enough wrapper padding on every
-        // side for the shadow to render cleanly (tight padding + 6dp
-        // elevation clipped/smeared the shadow at the screen edges in
-        // the user screenshot), lavender to the bottom edge, clean
-        // margin above the gesture area.
+        // v2.2.7: wrapper fully TRANSPARENT — no background band/strip
+        // behind the pill. The pill floats over the scrolling content
+        // (FrameLayout overlay in root()); only the pill itself, its
+        // clean shadow/border and margin above the gesture area show.
         val wrap = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(act, 16), dp(act, 10), dp(act, 16), dp(act, 14))
-            setBackgroundColor(p.bg)
+            setBackgroundColor(Color.TRANSPARENT)
             clipChildren = false
             clipToPadding = false
         }

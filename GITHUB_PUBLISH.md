@@ -148,3 +148,5 @@ Latest. Then verify releases/latest returns v2.2.0.
 - Release creation is parent's browser step: tag `v2.2.4`, notes from `RELEASE_NOTES_v2.2.4.md`, attach `MultiSidebar-v2.2.4.apk`, Latest.
 
 - v2.2.5 source pushed 2026-12-23: commit 61291ad662fa6f764eff2898a040dfc2cacdc00a, 43 UTF-8 files, secret scan clean, keystore absent on remote. Release: parent browser step.
+
+- v2.2.6 source pushed 2026-12-23: commit 3133bb28ba1b37cbf14f9f72396f1077a95862a5, 45 UTF-8 files, secret scan clean, keystore absent on remote. Release: parent browser step.

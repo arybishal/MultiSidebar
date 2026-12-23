@@ -28,7 +28,12 @@ fun openProfile(ctx: Context, slot: Int) {
     // Multi Sidebar task. Isolation is per-process + WebView data
     // directory, unchanged.
     ctx.startActivity(Intent(ctx, cls).apply {
-        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        // Warm tabs (v2.2.7 smoothness): REORDER_TO_FRONT reuses the
+        // existing profile activity/WebView instead of CLEAR_TOP
+        // destroying it — switching back does not reload muse.ai.
+        // Isolation unchanged: own process + own data directory.
+        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (ctx !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     })
 }
@@ -497,6 +502,82 @@ private fun accountInputSheet(
     }
     applySheetWindow(dialog.window, root)
     input.requestFocus()
+}
+
+/** Password sheet for encrypted full backup (v2.2.7). Password is
+ *  passed to the callback only — never stored or logged. */
+fun backupPasswordSheet(activity: Activity, title: String, message: String,
+                        confirm: Boolean, positive: String,
+                        onPassword: (CharArray) -> Unit) {
+    val ctx = activity
+    val dialog = Dialog(activity)
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    val root = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            cornerRadii = floatArrayOf(
+                dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(),
+                dp(ctx, 24).toFloat(), dp(ctx, 24).toFloat(), 0f, 0f, 0f, 0f)
+            setColor(pal(ctx).card)
+        }
+        setPadding(dp(ctx, 20), dp(ctx, 18), dp(ctx, 20), dp(ctx, 16))
+    }
+    root.addView(label(ctx, title, 17f, pal(ctx).ink, bold = true))
+    root.addView(label(ctx, message, 13f, pal(ctx).sub)
+        .apply { setPadding(0, dp(ctx, 6), 0, dp(ctx, 12)) })
+    fun pwField(hint: String) = EditText(ctx).apply {
+        setTextColor(pal(ctx).ink); setHintTextColor(pal(ctx).sub)
+        textSize = 15f; this.hint = hint
+        background = rounded(ctx, 16, pal(ctx).bg, pal(ctx).line)
+        setPadding(dp(ctx, 14), dp(ctx, 13), dp(ctx, 14), dp(ctx, 13))
+        inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_PASSWORD
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(ctx, 6), 0, dp(ctx, 6)) }
+    }
+    val first = pwField("Backup password (min 6 characters)")
+    root.addView(first)
+    val second = if (confirm) pwField("Type password again").also {
+        root.addView(it)
+    } else null
+    val btnRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(0, dp(ctx, 10), 0, 0)
+    }
+    btnRow.addView(actionButton(ctx, "Cancel") { dialog.dismiss() }.apply {
+        layoutParams = LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { rightMargin = dp(ctx, 10) }
+    })
+    btnRow.addView(actionButton(ctx, positive, true, Icon.CHECK) {
+        val pw = first.text.toString()
+        when {
+            pw.length < 6 -> Toast.makeText(ctx,
+                "Password must be at least 6 characters",
+                Toast.LENGTH_LONG).show()
+            second != null && second.text.toString() != pw ->
+                Toast.makeText(ctx, "Passwords do not match",
+                    Toast.LENGTH_LONG).show()
+            else -> { dialog.dismiss(); onPassword(pw.toCharArray()) }
+        }
+    }.apply {
+        layoutParams = LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    })
+    root.addView(btnRow)
+    dialog.setContentView(root)
+    dialog.show()
+    dialog.window?.apply {
+        setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT)
+        setGravity(Gravity.BOTTOM)
+        setBackgroundDrawableResource(android.R.color.transparent)
+        setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+    applySheetWindow(dialog.window, root)
+    first.requestFocus()
 }
 
 fun addAccountDialog(activity: Activity, onChanged: () -> Unit) {

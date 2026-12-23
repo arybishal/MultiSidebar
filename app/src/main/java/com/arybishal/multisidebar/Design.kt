@@ -410,10 +410,22 @@ class MascotView(ctx: Context, sizeDp: Int = 48) : View(ctx) {
     }
 }
 
-/** In-app mascot uses the same plush artwork as the launcher icon. */
+private var mascotBitmap: android.graphics.Bitmap? = null
+
+/** In-app mascot uses the same plush artwork as the launcher icon.
+ *  Perf (v2.2.7): decode once, downsampled, reuse everywhere —
+ *  previously every avatar re-decoded the full artwork. */
 fun mascotView(ctx: Context, sizeDp: Int = 48): View =
     android.widget.ImageView(ctx).apply {
-        setImageResource(R.drawable.mascot)
+        val bmp = mascotBitmap ?: run {
+            val opts = android.graphics.BitmapFactory.Options()
+                .apply { inSampleSize = 2 }
+            android.graphics.BitmapFactory.decodeResource(
+                ctx.resources, R.drawable.mascot, opts)
+                .also { mascotBitmap = it }
+        }
+        if (bmp != null) setImageBitmap(bmp)
+        else setImageResource(R.drawable.mascot)
         // Artwork is square with coloured corners; clip to a true circle
         // so no square corners show inside round avatars (v2.2.2).
         scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
