@@ -191,9 +191,8 @@ Route A Phase 0 test or Route B plan.
   ready prompts), Quick messages (copy-paste, no auto-typing), Reminders
   (local alarm notifications), Focus Timer 25/5, Themes, Sounds, Backup.
   Art gallery omitted (no real content source; not faked).
-- Account screen: status chips (Keep-Alive / Background Watch / Session
-  Saved) + bottom account dock (every account avatar+name, active
-  outlined, More/overview) for instant switching; top tab strip kept.
+- Account screen: status in browser menu; top tab strip is the account
+  switcher (bottom dock removed in v2.2.5 as a duplicate).
 - Background watch = honest foreground status service listing accounts;
   NO message detection/scraping/injection (web version has no official
   push; UI says so). Fast preload warms profile store entries.
@@ -202,7 +201,7 @@ Route A Phase 0 test or Route B plan.
   Build used local Maven mirror offline; settings.gradle.kts restored
   to standard repositories afterwards.
 - Unverified without device: launch, real login, foreground service,
-  reminders, backup file picker, dock switching feel.
+  reminders, backup file picker, tab switching feel.
 
 ## v2.2.0 — Option 6 complete redesign (2026-12-23, user: "Yes i like it buiild this")
 - User rejected v2.1.0 UI from screenshot; 5 prototypes + Option 6 exact
@@ -215,3 +214,11 @@ Route A Phase 0 test or Route B plan.
   browser at top, visible rename pencil, haptics/transitions/pull-refresh.
 - Engine unchanged: 8 isolated muse.ai-only account spaces, saved logins,
   same package/signing key, versionCode 5 / 2.2.0.
+
+## v2.2.5 — duplicate dock removed (2026-12-23)
+- User circled bottom account dock in screenshot: it duplicated top tabs,
+  was cut off, ate browser space. Removed entirely; WebView to bottom
+  edge (gesture-safe inset only). Home bottom navbar stays.
+- URL pill/bar removed entirely (user: hide URL at top); icon controls
+  merged into tab-strip row. Allowlist unchanged internally.
+- Rename remains: tab long-press, browser menu, overview, card pencil.

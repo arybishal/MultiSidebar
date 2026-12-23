@@ -2,7 +2,7 @@
 
 Multi-account Muse workspace: up to 8 Muse accounts, each tab a
 separate browser space running the muse.ai web version with its own
-saved login. Home dashboard, bottom account dock, Prompt Library,
+saved login. Home dashboard, top account tab strip, Prompt Library,
 quick messages, reminders, focus timer, backup and settings —
 lavender/white cards with purple-blue gradient (Option 6 design). Only muse.ai opens inside.
 
