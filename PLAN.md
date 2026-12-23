@@ -180,13 +180,13 @@ Route A Phase 0 test or Route B plan.
   connected, keep-alive; Quick Actions Accounts/Voice/Prompts/Themes/
   Sounds/Automation; search + All/Work/Personal/Labour chips; account
   cards with Current/Inactive, category, connected/session, last active,
-  keep-alive, voice + options), bottom nav Home/Accounts/Settings/More.
+  keep-alive, voice + options), bottom nav Home/Accounts/Library/Settings (v2.2.6; More renamed Library with 120 prompts, Tools kept inside).
 - Settings: language (English), support, background watch, fast preload,
   notifications, sounds, battery unrestricted + notification settings
   shortcuts, theme White/Black/Auto (app chrome), app lock, quick
   messages, camera/all access, backup export/import JSON (names/settings/
   prompts only, never sessions), safety, updates, version.
-- More: Help/FAQ, Accounts & Sync, Dashboard, Account health (local,
+- Library Tools: Help/FAQ, Accounts & Sync, Dashboard, Account health (local,
   labelled), Prompt Library (save/search-by-list/copy/delete/export +
   ready prompts), Quick messages (copy-paste, no auto-typing), Reminders
   (local alarm notifications), Focus Timer 25/5, Themes, Sounds, Backup.

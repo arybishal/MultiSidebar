@@ -11,7 +11,12 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -88,23 +93,32 @@ object Updater {
                     ).show()
                     return@runOnUiThread
                 }
-                val notified = try {
-                    stateFile(ctx).readText().substringAfter(":", "")
+                val parts = try {
+                    stateFile(ctx).readText().split(":")
                 } catch (e: Exception) {
-                    ""
+                    emptyList()
                 }
+                val dismissedVersion = parts.getOrElse(2) { "" }
+                val dismissedAt = parts.getOrElse(3) { "0" }.toLongOrNull() ?: 0L
                 try {
                     stateFile(ctx).writeText(
-                        "${System.currentTimeMillis()}:${release.version}"
+                        "${System.currentTimeMillis()}:${release.version}" +
+                            ":$dismissedVersion:$dismissedAt"
                     )
                 } catch (e: Exception) { /* throttle file is best-effort */ }
 
                 val current = currentVersion(ctx)
                 when {
                     isNewer(release.version, current) -> {
-                        // Background check: only announce each version once.
-                        if (manual || notified != release.version) {
-                            showUpdateDialog(activity, current, release)
+                        // Auto popup on open, but Later = don't nag the
+                        // same version again that day. Manual check in
+                        // Settings always shows it.
+                        val nagging = dismissedVersion == release.version &&
+                            System.currentTimeMillis() - dismissedAt < 24 * 60 * 60 * 1000L
+                        if (manual || !nagging) {
+                            try {
+                                showUpdateDialog(activity, current, release)
+                            } catch (e: Exception) { /* never block launch */ }
                         }
                     }
                     manual -> Toast.makeText(
@@ -182,16 +196,132 @@ object Updater {
         return lines.mapIndexed { i, line -> "${i + 1}. $line" }.joinToString("\n")
     }
 
+    private fun recordDismiss(ctx: Context, version: String) {
+        try {
+            val parts = stateFile(ctx).readText().split(":")
+            val last = parts.getOrElse(0) { System.currentTimeMillis().toString() }
+            stateFile(ctx).writeText(
+                "$last:$version:$version:${System.currentTimeMillis()}")
+        } catch (e: Exception) { /* best-effort */ }
+    }
+
+    /** Compact popup card (v2.2.6): small mascot/version header,
+     *  What's-new features scroll in the middle (height-capped),
+     *  sticky Later + Download & Install buttons. Clean Option 6. */
     private fun showUpdateDialog(activity: Activity, current: String, release: Release) {
-        showSheet(activity, "Update available: v${release.version}",
-            "You have v$current.\n\nWhat's new:\n" + numberedNotes(release.notes) +
-                "\n\nThe update installs over this app — no uninstall, " +
-                "your accounts and logins stay as they are.",
-            emptyList(),
-            primary = SheetItem("Download & Install", "Logins kept", Icon.DOWNLOAD) {
-                downloadAndInstall(activity, release)
-            },
-            cancelLabel = "Later")
+        val ctx = activity
+        val p = pal(ctx)
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(ctx, 26).toFloat()
+                setColor(p.card)
+                setStroke(dp(ctx, 1), p.line)
+            }
+            elevation = dp(ctx, 8).toFloat()
+            setPadding(dp(ctx, 20), dp(ctx, 18), dp(ctx, 20), dp(ctx, 16))
+        }
+        // Header: mascot + title + version line + close.
+        val head = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(FrameLayout(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(p.lav)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 52), dp(ctx, 52))
+            addView(mascotView(ctx, 44).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    dp(ctx, 44), dp(ctx, 44), Gravity.CENTER)
+            })
+        })
+        val ht = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(dp(ctx, 12), 0, dp(ctx, 4), 0)
+        }
+        ht.addView(label(ctx, "Update available", 17f, p.ink, bold = true))
+        ht.addView(label(ctx,
+            "v$current  →  v${release.version} · logins kept",
+            12.5f, PURPLE, bold = true).apply { setPadding(0, dp(ctx, 2), 0, 0) })
+        head.addView(ht)
+        head.addView(iconButton(ctx, Icon.CLOSE, "Later", p.sub, p.lav, 38) {
+            recordDismiss(ctx, release.version); dialog.dismiss()
+        })
+        root.addView(head)
+        root.addView(label(ctx, "What's new", 13f, p.sub, bold = true)
+            .apply { setPadding(0, dp(ctx, 14), 0, dp(ctx, 6)) })
+        // Features: compact numbered rows, scrollable, height-capped so
+        // the card stays compact and buttons are always visible.
+        val features = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(ctx, 16, p.lav)
+            setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
+        }
+        val lines = numberedNotes(release.notes).lines()
+        for ((i, line) in lines.withIndex()) {
+            val text = line.replace(Regex("^\\d+\\.\\s*"), "")
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(ctx, 5), 0, dp(ctx, 5))
+            }
+            row.addView(label(ctx, "${i + 1}", 11f, Color.WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = gradient(ctx, 999)
+                layoutParams = LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20))
+                    .apply { topMargin = dp(ctx, 1) }
+            })
+            row.addView(label(ctx, text, 13f, p.ink).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding(dp(ctx, 10), 0, 0, 0)
+            })
+            features.addView(row)
+            if (i < lines.size - 1) features.addView(divider(ctx))
+        }
+        root.addView(MaxHeightScrollView(ctx, 0.36f).apply {
+            addView(features); isVerticalScrollBarEnabled = true
+        })
+        root.addView(label(ctx,
+            "Installs over this app — no uninstall, accounts stay signed in.",
+            12f, p.sub).apply { setPadding(0, dp(ctx, 10), 0, 0) })
+        // Sticky buttons.
+        val bar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 14) }
+        }
+        bar.addView(actionButton(ctx, "Later") {
+            recordDismiss(ctx, release.version); dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { rightMargin = dp(ctx, 10) }
+        })
+        bar.addView(actionButton(ctx, "Download & Install", true, Icon.DOWNLOAD) {
+            dialog.dismiss(); downloadAndInstall(activity, release)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.7f)
+        })
+        root.addView(bar)
+        dialog.setOnCancelListener { recordDismiss(ctx, release.version) }
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.apply {
+            val w = (ctx.resources.displayMetrics.widthPixels * 0.92f).toInt()
+            setLayout(w, WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setDimAmount(0.45f)
+        }
+        root.alpha = 0f; root.scaleX = 0.94f; root.scaleY = 0.94f
+        root.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).start()
     }
 
     private fun downloadAndInstall(activity: Activity, release: Release) {

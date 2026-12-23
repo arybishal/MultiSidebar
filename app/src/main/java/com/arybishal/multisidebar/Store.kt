@@ -229,13 +229,33 @@ object Store {
     @Synchronized fun saveTextList(ctx: Context, key: String, list: List<String>) {
         val r = readRoot(ctx); val arr = JSONArray(); list.forEach { arr.put(it) }; r.put(key, arr); writeRoot(ctx, r)
     }
+    // Library (v2.2.6): own prompts as JSON objects, favourite/recent ids.
+    data class OwnPrompt(val id: String, val title: String, val template: String)
+    fun ownPrompts(ctx: Context): MutableList<OwnPrompt> {
+        val arr = readRoot(ctx).optJSONArray("ownPrompts") ?: JSONArray()
+        val list = mutableListOf<OwnPrompt>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(OwnPrompt(o.optString("id"), o.optString("title"),
+                o.optString("template")))
+        }
+        return list
+    }
+    @Synchronized fun saveOwnPrompts(ctx: Context, list: List<OwnPrompt>) {
+        val r = readRoot(ctx); val arr = JSONArray()
+        for (p in list) arr.put(JSONObject().apply {
+            put("id", p.id); put("title", p.title); put("template", p.template)
+        })
+        r.put("ownPrompts", arr); writeRoot(ctx, r)
+    }
+
     /** Backup: account names/categories + settings + prompts + quick
      *  messages ONLY. Never cookies, sessions or passwords. */
     fun exportJson(ctx: Context): String {
         val r = readRoot(ctx); val out = JSONObject()
         out.put("app", "MultiSidebar"); out.put("backupVersion", 1)
         out.put("accounts", r.optJSONArray("accounts") ?: JSONArray())
-        for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages"))
+        for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent"))
             if (r.has(k)) out.put(k, r.get(k))
         return out.toString(2)
     }
@@ -255,7 +275,7 @@ object Store {
             }
             saveAccounts(ctx, r, list)
             val r2 = readRoot(ctx)
-            for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages"))
+            for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent"))
                 if (incoming.has(k)) r2.put(k, incoming.get(k))
             writeRoot(ctx, r2); true
         } catch (e: Exception) { false }

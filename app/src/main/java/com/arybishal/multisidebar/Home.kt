@@ -25,7 +25,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.app.Dialog
+import android.text.InputType
+import android.view.Window
+import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -47,6 +52,10 @@ class HomeUi(private val act: Activity) {
     private var scroll: ScrollView? = null
     private val scrollByScreen = mutableMapOf<String, Int>()
     private var accountListBox: LinearLayout? = null
+    private var libQuery = ""
+    private var libChip = "All"
+    private var libListBox: LinearLayout? = null
+    private var libChipRow: LinearLayout? = null
     private var chipRow: LinearLayout? = null
     private val backGuard = BackGuard()
     private val animatedScreens = mutableSetOf<String>()
@@ -90,12 +99,12 @@ class HomeUi(private val act: Activity) {
         sc.clipToPadding = false
         when (screen) {
             "Home" -> home(body); "Accounts" -> accounts(body)
-            "Settings" -> settings(body); "More" -> more(body)
+            "Settings" -> settings(body); "Library" -> library(body)
             "Prompts" -> prompts(body); "Quick" -> quick(body)
             "Reminders" -> reminders(body); "Focus" -> focus(body)
             "Dashboard" -> dashboard(body); "Health" -> health(body)
-            "Help" -> info(body, "Help / FAQ", HELP, "More")
-            "Sync" -> info(body, "Accounts & Sync", SYNC, "More")
+            "Help" -> info(body, "Help / FAQ", HELP, "Library")
+            "Sync" -> info(body, "Accounts & Sync", SYNC, "Library")
             "Safety" -> info(body, "Account safety tips", SAFETY, "Settings")
             "Permissions" -> permissions(body)
             "Themes" -> themes(body)
@@ -118,9 +127,9 @@ class HomeUi(private val act: Activity) {
     fun handleBack(): Boolean {
         val parent = when (screen) {
             "Home" -> null
-            "Accounts", "Settings", "More" -> "Home"
+            "Accounts", "Settings", "Library" -> "Home"
             "Themes", "Permissions", "Backup", "Safety", "Sounds", "Automation" -> "Settings"
-            else -> "More"
+            else -> "Library"
         }
         if (parent != null) { focusRunning = false; go(parent); return true }
         if (backGuard.shouldExit()) return false
@@ -346,13 +355,13 @@ class HomeUi(private val act: Activity) {
         })
         qaHead.addView(txt("Manage all", 13f, PURPLE, bold = true).apply {
             setPadding(dp(act, 10), dp(act, 8), dp(act, 2), dp(act, 8))
-            pressable(this); setOnClickListener { haptic(this); go("More") }
+            pressable(this); setOnClickListener { haptic(this); go("Library") }
         })
         body.addView(qaHead)
         val actions = listOf(
             Triple("Accounts", Icon.PEOPLE) { go("Accounts") },
             Triple("Voice", Icon.MIC) { voice() },
-            Triple("Prompts", Icon.STAR) { go("Prompts") },
+            Triple("Library", Icon.BOOK) { go("Library") },
             Triple("Themes", Icon.PALETTE) { go("Themes") },
             Triple("Sounds", Icon.SOUND) { go("Sounds") },
             Triple("Automation", Icon.BOLT) { go("Automation") })
@@ -717,34 +726,518 @@ class HomeUi(private val act: Activity) {
             go("Reminders") })
     }
 
-    // ---------- More ----------
-    private fun more(body: LinearLayout) {
+    // ---------- Library (v2.2.6: More renamed, 120 prompts + Tools) ----------
+    private fun catIcon(cat: String): Icon = when (cat) {
+        "Job" -> Icon.PEOPLE; "Letters" -> Icon.CHAT; "Blog" -> Icon.BOOK
+        "Photo" -> Icon.EYE; "Reel" -> Icon.PLAY; "Business" -> Icon.GRID
+        "Daily" -> Icon.HEART; "Tech" -> Icon.BOLT; else -> Icon.STAR
+    }
+
+    private fun library(body: LinearLayout) {
         rowIndex = 0
         header(body)
-        screenTitle(body, "More")
-        body.addView(row("Support Center · Help / FAQ", "Answers and safety",
-            Icon.INFO) { go("Help") })
-        body.addView(row("Language", "English", Icon.GLOBE) {
-            Toast.makeText(act, "English is the app language", Toast.LENGTH_SHORT).show() })
-        body.addView(row("Accounts & Sync", "How logins and sync work",
-            Icon.REFRESH) { go("Sync") })
-        body.addView(row("Dashboard", "Local stats for every account",
+        val head = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        val ht = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        ht.addView(txt("Library", 22f, p.ink, bold = true))
+        ht.addView(txt("120 ready prompts — fill, copy, paste in Muse.",
+            13f, p.sub).apply { setPadding(0, dp(act, 3), 0, dp(act, 8)) })
+        head.addView(ht)
+        head.addView(LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = gradient(act, 999)
+            setPadding(dp(act, 12), dp(act, 9), dp(act, 14), dp(act, 9))
+            minimumHeight = dp(act, 42)
+            pressable(this)
+            setOnClickListener { haptic(this); ownPromptSheet(null) }
+            addView(iconView(act, Icon.PLUS, Color.WHITE, 16))
+            addView(txt("  My prompt", 13f, Color.WHITE, bold = true))
+        })
+        body.addView(head)
+
+        val searchBox = FrameLayout(act).apply {
+            background = rounded(act, 16, p.card, p.line)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        searchBox.addView(iconView(act, Icon.SEARCH, p.sub, 20).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                dp(act, 20), dp(act, 20), Gravity.CENTER_VERTICAL or Gravity.START)
+                .apply { leftMargin = dp(act, 14) }
+        })
+        searchBox.addView(EditText(act).apply {
+            hint = "Prompt khoja… (letter, reel, photo)"; setText(libQuery)
+            setTextColor(p.ink); setHintTextColor(p.sub); textSize = 14.5f
+            background = null; maxLines = 1
+            setPadding(dp(act, 44), dp(act, 13), dp(act, 14), dp(act, 13))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    val q = s?.toString() ?: ""
+                    if (q != libQuery) { libQuery = q; renderLibrary() }
+                }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        })
+        body.addView(searchBox)
+
+        val chipScroll = HorizontalScrollView(act).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 10) }
+        }
+        val chips = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
+        libChipRow = chips
+        chipScroll.addView(chips)
+        body.addView(chipScroll)
+        renderLibChips()
+
+        val list = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        libListBox = list
+        body.addView(list)
+        renderLibrary()
+    }
+
+    private fun renderLibChips() {
+        val chips = libChipRow ?: return
+        chips.removeAllViews()
+        for (c in listOf("All") + LibraryData.CATEGORIES + listOf("Favourites", "Mine")) {
+            val sel = libChip == c
+            chips.addView(txt(c, 13f, if (sel) Color.WHITE else p.sub, bold = sel).apply {
+                gravity = Gravity.CENTER; maxLines = 1
+                background = if (sel) gradient(act, 999) else rounded(act, 999, p.lav)
+                setPadding(dp(act, 16), dp(act, 9), dp(act, 16), dp(act, 9))
+                minimumHeight = dp(act, 40)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(act, 8) }
+                pressable(this)
+                setOnClickListener {
+                    if (libChip != c) {
+                        libChip = c; haptic(this); renderLibChips(); renderLibrary()
+                    }
+                }
+            })
+        }
+    }
+
+    private fun libSection(list: LinearLayout, title: String) {
+        list.addView(txt(title, 16f, p.ink, bold = true)
+            .apply { setPadding(dp(act, 2), dp(act, 16), 0, dp(act, 4)) })
+    }
+
+    private fun promptRow(prompt: LibPrompt, startHere: Boolean = false): View {
+        val favs = Store.textList(act, "libFavs")
+        val isFav = prompt.id in favs
+        val r = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(act, 16)
+            elevation = dp(act, 1).toFloat()
+            setPadding(dp(act, 10), dp(act, 8), dp(act, 4), dp(act, 8))
+            minimumHeight = dp(act, 56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 3), 0, dp(act, 3)) }
+            pressable(this)
+            setOnClickListener { haptic(this); promptSheet(prompt) }
+        }
+        r.addView(pastelIcon(act, catIcon(prompt.category),
+            LibraryData.CATEGORIES.indexOf(prompt.category).coerceAtLeast(0), 38))
+        val t = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(dp(act, 10), 0, dp(act, 4), 0)
+        }
+        t.addView(txt(prompt.title, 14.5f, p.ink, medium = true).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        t.addView(txt(prompt.use + if (startHere) " · Start here" else "",
+            12f, if (startHere) PURPLE else p.sub).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(act, 2), 0, 0)
+        })
+        r.addView(t)
+        r.addView(iconButton(act, Icon.STAR,
+            if (isFav) "Remove favourite" else "Add favourite",
+            if (isFav) PURPLE else Color.parseColor("#B9B6CC"), null, 42) {
+            val list = Store.textList(act, "libFavs")
+            if (prompt.id in list) list.remove(prompt.id) else list.add(0, prompt.id)
+            Store.saveTextList(act, "libFavs", list)
+            renderLibrary()
+        })
+        return r
+    }
+
+    private fun ownRow(title: String, template: String, own: Store.OwnPrompt?): View {
+        val r = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(act, 16)
+            elevation = dp(act, 1).toFloat()
+            setPadding(dp(act, 10), dp(act, 8), dp(act, 4), dp(act, 8))
+            minimumHeight = dp(act, 56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 3), 0, dp(act, 3)) }
+            pressable(this)
+            setOnClickListener {
+                haptic(this)
+                promptSheet(LibPrompt(own?.id ?: "saved", title, "Mine",
+                    "My saved prompt", template), own)
+            }
+        }
+        r.addView(pastelIcon(act, Icon.EDIT, 2, 38))
+        val t = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(dp(act, 10), 0, dp(act, 4), 0)
+        }
+        t.addView(txt(title, 14.5f, p.ink, medium = true).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        t.addView(txt(template.replace("\n", " "), 12f, p.sub).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(act, 2), 0, 0)
+        })
+        r.addView(t)
+        if (own != null) r.addView(iconButton(act, Icon.EDIT, "Edit prompt",
+            PURPLE, null, 42) { ownPromptSheet(own) })
+        return r
+    }
+
+    private fun renderLibrary() {
+        val list = libListBox ?: return
+        list.removeAllViews()
+        val q = libQuery.trim()
+        val favs = Store.textList(act, "libFavs")
+        val recent = Store.textList(act, "libRecent")
+        fun matches(prompt: LibPrompt) = q.isBlank() ||
+            prompt.title.contains(q, true) || prompt.use.contains(q, true) ||
+            prompt.category.contains(q, true) || prompt.template.contains(q, true)
+
+        if (libChip == "Mine") {
+            libSection(list, "My prompts")
+            addMineRows(list, q)
+            return
+        }
+        if (libChip == "Favourites") {
+            val shown = LibraryData.PROMPTS.filter { it.id in favs && matches(it) }
+            libSection(list, "Favourites (${shown.size})")
+            if (shown.isEmpty()) list.addView(txt(
+                "Star any prompt and it will live here.", 13f, p.sub)
+                .apply { setPadding(dp(act, 4), dp(act, 6), 0, 0) })
+            for (prompt in shown) list.addView(promptRow(prompt))
+            return
+        }
+        if (libChip != "All" || q.isNotBlank()) {
+            val shown = LibraryData.PROMPTS.filter {
+                (libChip == "All" || it.category == libChip) && matches(it)
+            }
+            libSection(list, "${if (libChip == "All") "Results" else libChip} (${shown.size})")
+            if (shown.isEmpty()) list.addView(txt(
+                "No prompt matches — try another word.", 13f, p.sub)
+                .apply { setPadding(dp(act, 4), dp(act, 6), 0, 0) })
+            val firstIds = LibraryData.CATEGORIES.map { cat ->
+                LibraryData.PROMPTS.first { it.category == cat }.id
+            }.toSet()
+            for (prompt in shown) list.addView(promptRow(prompt, prompt.id in firstIds))
+            return
+        }
+        // All, no search: favourites, recent, mine, grouped 120, tools.
+        val favPrompts = favs.mapNotNull { id ->
+            LibraryData.PROMPTS.firstOrNull { it.id == id } }
+        if (favPrompts.isNotEmpty()) {
+            libSection(list, "Favourites")
+            for (prompt in favPrompts) list.addView(promptRow(prompt))
+        }
+        val recentPrompts = recent.mapNotNull { id ->
+            LibraryData.PROMPTS.firstOrNull { it.id == id } }.take(5)
+        if (recentPrompts.isNotEmpty()) {
+            libSection(list, "Recently used")
+            for (prompt in recentPrompts) list.addView(promptRow(prompt))
+        }
+        libSection(list, "My prompts")
+        addMineRows(list, "")
+        for (cat in LibraryData.CATEGORIES) {
+            libSection(list, "$cat prompts")
+            val items = LibraryData.PROMPTS.filter { it.category == cat }
+            for ((i, prompt) in items.withIndex())
+                list.addView(promptRow(prompt, i == 0))
+        }
+        libSection(list, "Tools")
+        list.addView(row("Dashboard", "Local stats for every account",
             Icon.GRID) { go("Dashboard") })
-        body.addView(row("Account health", "Local check: session + last active",
+        list.addView(row("Account health", "Local check: session + last active",
             Icon.HEART) { go("Health") })
-        body.addView(row("Prompt Library", "Save, copy and reuse prompts",
-            Icon.STAR) { go("Prompts") })
-        body.addView(row("Quick messages", "Tap to copy, paste in Muse",
+        list.addView(row("Quick messages", "Tap to copy, paste in Muse",
             Icon.CHAT) { go("Quick") })
-        body.addView(row("Reminders", "Remind me to check an account",
+        list.addView(row("Reminders", "Remind me to check an account",
             Icon.BELL) { go("Reminders") })
-        body.addView(row("Focus Timer", "25 minute focus, 5 minute break",
+        list.addView(row("Focus Timer", "25 minute focus, 5 minute break",
             Icon.TIMER) { go("Focus") })
-        body.addView(row("Themes", "Lavender / White / Black / Auto",
+        list.addView(row("Themes", "Lavender / White / Black / Auto",
             Icon.PALETTE) { go("Themes") })
-        body.addView(row("Sounds", "Sound effects on/off", Icon.SOUND) { go("Sounds") })
-        body.addView(row("Backup", "Export / import names, settings, prompts",
+        list.addView(row("Sounds", "Sound effects on/off", Icon.SOUND) { go("Sounds") })
+        list.addView(row("Automation", "Keep-alive and reminders",
+            Icon.BOLT) { go("Automation") })
+        list.addView(row("Accounts & Sync", "How logins and sync work",
+            Icon.REFRESH) { go("Sync") })
+        list.addView(row("Backup", "Export / import names, settings, prompts",
             Icon.DOWNLOAD) { go("Backup") })
+        list.addView(row("Support Center · Help / FAQ", "Answers and safety",
+            Icon.INFO) { go("Help") })
+    }
+
+    private fun addMineRows(list: LinearLayout, q: String) {
+        var any = false
+        for (own in Store.ownPrompts(act)) {
+            if (q.isNotBlank() && !own.title.contains(q, true) &&
+                !own.template.contains(q, true)) continue
+            any = true; list.addView(ownRow(own.title, own.template, own))
+        }
+        // Saved prompts / quick messages from before merge in here.
+        for (saved in Store.textList(act, "prompts")) {
+            if (q.isNotBlank() && !saved.contains(q, true)) continue
+            any = true
+            list.addView(ownRow(saved.take(42), saved, null))
+        }
+        for (saved in Store.textList(act, "quickMessages")) {
+            if (q.isNotBlank() && !saved.contains(q, true)) continue
+            any = true
+            list.addView(ownRow(saved.take(42), saved, null))
+        }
+        if (!any) list.addView(txt(
+            "Nothing saved yet — tap My prompt to add your own.", 13f, p.sub)
+            .apply { setPadding(dp(act, 4), dp(act, 6), 0, 0) })
+    }
+
+    private fun markRecent(id: String) {
+        if (!id.startsWith("p")) return
+        val list = Store.textList(act, "libRecent")
+        list.remove(id); list.add(0, id)
+        Store.saveTextList(act, "libRecent", list.take(12))
+    }
+
+    /** Fill-in sheet: [fields] become inputs, live preview, copy, then
+     *  paste manually in Muse — never auto-typed (ban-safe). */
+    private fun promptSheet(prompt: LibPrompt, own: Store.OwnPrompt? = null) {
+        val dialog = Dialog(act)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val root = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadii = floatArrayOf(
+                    dp(act, 24).toFloat(), dp(act, 24).toFloat(),
+                    dp(act, 24).toFloat(), dp(act, 24).toFloat(), 0f, 0f, 0f, 0f)
+                setColor(p.card)
+            }
+            setPadding(dp(act, 20), dp(act, 16), dp(act, 20), dp(act, 16))
+        }
+        root.addView(txt(prompt.title, 17f, p.ink, bold = true))
+        root.addView(txt("${prompt.category} · ${prompt.use}", 12.5f, p.sub)
+            .apply { setPadding(0, dp(act, 3), 0, dp(act, 10)) })
+        val fields = Regex("\\[([^\\]]+)\\]").findAll(prompt.template)
+            .map { it.groupValues[1] }.distinct().toList()
+        val inputs = mutableMapOf<String, EditText>()
+        val preview = txt(prompt.template, 13.5f, p.ink)
+        fun filled(): String {
+            var out = prompt.template
+            for ((name, input) in inputs) {
+                val v = input.text.toString().trim()
+                if (v.isNotEmpty()) out = out.replace("[$name]", v)
+            }
+            return out
+        }
+        val bodyBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        for (field in fields) {
+            bodyBox.addView(sectionLabel(act, field.replaceFirstChar { it.uppercase() }))
+            val input = EditText(act).apply {
+                hint = field; setTextColor(p.ink); setHintTextColor(p.sub)
+                textSize = 14.5f
+                background = rounded(act, 14, p.bg, p.line)
+                setPadding(dp(act, 14), dp(act, 11), dp(act, 14), dp(act, 11))
+                inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(act, 6), 0, dp(act, 12)) }
+                addTextChangedListener(object : TextWatcher {
+                    override fun afterTextChanged(s: Editable?) { preview.text = filled() }
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                })
+            }
+            inputs[field] = input
+            bodyBox.addView(input)
+        }
+        bodyBox.addView(sectionLabel(act, "Preview — this is what copies"))
+        bodyBox.addView(LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(act, 16, p.lav)
+            setPadding(dp(act, 14), dp(act, 12), dp(act, 14), dp(act, 12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 6) }
+            addView(preview)
+        })
+        if (own != null) bodyBox.addView(btn("Edit / delete this prompt",
+            false, Icon.EDIT) { dialog.dismiss(); ownPromptSheet(own) })
+        root.addView(MaxHeightScrollView(act, 0.55f).apply {
+            addView(bodyBox); isVerticalScrollBarEnabled = true
+        })
+        val bar = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 14) }
+        }
+        bar.addView(actionButton(act, "Open account", false, Icon.GLOBE) {
+            copy(filled()); markRecent(prompt.id); dialog.dismiss()
+            val target = Store.accounts(act)
+                .firstOrNull { it.slot == Store.lastSlot(act) }
+                ?: Store.accounts(act).firstOrNull()
+            if (target != null) {
+                Toast.makeText(act, "Copied — paste it in ${target.name}",
+                    Toast.LENGTH_LONG).show()
+                openProfile(act, target.slot)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { rightMargin = dp(act, 10) }
+        })
+        bar.addView(actionButton(act, "Copy prompt", true, Icon.COPY) {
+            copy(filled()); markRecent(prompt.id); dialog.dismiss(); renderLibrary()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f)
+        })
+        root.addView(bar)
+        root.addView(actionButton(act, "Close") { dialog.dismiss() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 8) }
+        })
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setBackgroundDrawableResource(android.R.color.transparent)
+        }
+        applySheetWindow(dialog.window, root)
+    }
+
+    private fun ownPromptSheet(existing: Store.OwnPrompt?) {
+        val dialog = Dialog(act)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val root = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadii = floatArrayOf(
+                    dp(act, 24).toFloat(), dp(act, 24).toFloat(),
+                    dp(act, 24).toFloat(), dp(act, 24).toFloat(), 0f, 0f, 0f, 0f)
+                setColor(p.card)
+            }
+            setPadding(dp(act, 20), dp(act, 16), dp(act, 20), dp(act, 16))
+        }
+        root.addView(txt(if (existing == null) "Add my prompt" else "Edit my prompt",
+            17f, p.ink, bold = true))
+        root.addView(txt("Use [fields] like [name] — they become fill-in boxes.",
+            12.5f, p.sub).apply { setPadding(0, dp(act, 3), 0, dp(act, 12)) })
+        root.addView(sectionLabel(act, "Title"))
+        val titleInput = EditText(act).apply {
+            hint = "e.g. My cover letter"; setText(existing?.title ?: "")
+            setTextColor(p.ink); setHintTextColor(p.sub); textSize = 14.5f
+            background = rounded(act, 14, p.bg, p.line)
+            setPadding(dp(act, 14), dp(act, 11), dp(act, 14), dp(act, 11))
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 6), 0, dp(act, 12)) }
+        }
+        root.addView(titleInput)
+        root.addView(sectionLabel(act, "Prompt"))
+        val templateInput = EditText(act).apply {
+            hint = "Write a letter for [name] about [topic]…"
+            setText(existing?.template ?: "")
+            setTextColor(p.ink); setHintTextColor(p.sub); textSize = 14.5f
+            background = rounded(act, 14, p.bg, p.line)
+            setPadding(dp(act, 14), dp(act, 11), dp(act, 14), dp(act, 11))
+            minLines = 4; gravity = Gravity.TOP
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 6), 0, dp(act, 4)) }
+        }
+        root.addView(templateInput)
+        val bar = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 12) }
+        }
+        bar.addView(actionButton(act, "Cancel") { dialog.dismiss() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { rightMargin = dp(act, 10) }
+        })
+        bar.addView(actionButton(act, "Save prompt", true, Icon.CHECK) {
+            val title = titleInput.text.toString().trim()
+            val template = templateInput.text.toString().trim()
+            if (title.isEmpty() || template.isEmpty()) {
+                Toast.makeText(act, "Title and prompt both needed",
+                    Toast.LENGTH_SHORT).show()
+            } else {
+                val list = Store.ownPrompts(act)
+                if (existing == null) list.add(0, Store.OwnPrompt(
+                    "own" + System.currentTimeMillis(), title, template))
+                else {
+                    val i = list.indexOfFirst { it.id == existing.id }
+                    if (i >= 0) list[i] = existing.copy(title = title, template = template)
+                }
+                Store.saveOwnPrompts(act, list)
+                dialog.dismiss(); renderLibrary()
+                Toast.makeText(act, "Saved in Library", Toast.LENGTH_SHORT).show()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f)
+        })
+        root.addView(bar)
+        if (existing != null) root.addView(actionButton(act, "Delete prompt",
+            false, Icon.TRASH) {
+            val list = Store.ownPrompts(act)
+            list.removeAll { it.id == existing.id }
+            Store.saveOwnPrompts(act, list)
+            dialog.dismiss(); renderLibrary()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 8) }
+        })
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setBackgroundDrawableResource(android.R.color.transparent)
+        }
+        applySheetWindow(dialog.window, root)
     }
 
     private fun info(body: LinearLayout, title: String, text: String, backTo: String) {
@@ -755,7 +1248,7 @@ class HomeUi(private val act: Activity) {
     }
 
     private fun dashboard(body: LinearLayout) {
-        screenTitle(body, "Dashboard", "Local stats on this phone.", "More")
+        screenTitle(body, "Dashboard", "Local stats on this phone.", "Library")
         for (acc in Store.accounts(act)) {
             val c = card(20)
             val top = LinearLayout(act).apply {
@@ -781,7 +1274,7 @@ class HomeUi(private val act: Activity) {
     private fun health(body: LinearLayout) {
         screenTitle(body, "Account health",
             "Local check only — saved session and last activity on this phone, " +
-                "not Muse's servers.", "More")
+                "not Muse's servers.", "Library")
         for (acc in Store.accounts(act)) {
             val score = (if (connected(acc)) 60 else 0) +
                 (if (acc.lastActive > 0) 25 else 0) + (if (acc.opens > 0) 15 else 0)
@@ -816,7 +1309,7 @@ class HomeUi(private val act: Activity) {
                             ready: List<Pair<String, String>>) {
         screenTitle(body, title,
             "Tap to copy, then paste inside Muse. Long-press a saved item to delete.",
-            "More")
+            "Library")
         val input = EditText(act).apply {
             hint = "Write a new one…"; setTextColor(p.ink); setHintTextColor(p.sub)
             textSize = 14.5f
@@ -900,7 +1393,7 @@ class HomeUi(private val act: Activity) {
     private fun reminders(body: LinearLayout) {
         screenTitle(body, "Reminders",
             "Pick an account and time — a notification will remind you to check it.",
-            "More")
+            "Library")
         for (acc in Store.accounts(act)) {
             val c = card(20)
             val top = LinearLayout(act).apply {
@@ -950,7 +1443,7 @@ class HomeUi(private val act: Activity) {
     private var focusRunning = false
     private val handler = Handler(Looper.getMainLooper())
     private fun focus(body: LinearLayout) {
-        screenTitle(body, "Focus Timer", "", "More")
+        screenTitle(body, "Focus Timer", "", "Library")
         val c = card(22).apply { gravity = Gravity.CENTER }
         c.addView(pastelIcon(act, Icon.TIMER, 0, 58).apply {
             (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
@@ -1087,15 +1580,16 @@ class HomeUi(private val act: Activity) {
             elevation = dp(act, 3).toFloat()
             setPadding(dp(act, 6), dp(act, 6), dp(act, 6), dp(act, 6))
         }
+        // v2.2.6 order: Home, Accounts, Library, Settings.
         val items = listOf(
             Triple("Home", Icon.HOME, screen == "Home"),
             Triple("Accounts", Icon.PEOPLE, screen == "Accounts"),
+            Triple("Library", Icon.BOOK,
+                screen in listOf("Library", "Prompts", "Quick", "Reminders",
+                    "Focus", "Dashboard", "Health", "Help", "Sync")),
             Triple("Settings", Icon.GEAR,
                 screen in listOf("Settings", "Themes", "Permissions", "Backup",
-                    "Safety", "Sounds", "Automation")),
-            Triple("More", Icon.DOTS,
-                screen in listOf("More", "Prompts", "Quick", "Reminders", "Focus",
-                    "Dashboard", "Health", "Help", "Sync")))
+                    "Safety", "Sounds", "Automation")))
         for ((s, icon, sel) in items) {
             val item = LinearLayout(act).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
@@ -1106,7 +1600,16 @@ class HomeUi(private val act: Activity) {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 pressable(this)
                 contentDescription = s
-                setOnClickListener { if (screen != s) { haptic(this); go(s) } }
+                setOnClickListener {
+                    haptic(this)
+                    if (screen == s) {
+                        // Re-tap current tab: smooth scroll to top (v2.2.6).
+                        // Switching sections keeps saved scroll; only a
+                        // same-tab re-tap goes to top.
+                        scrollByScreen[s] = 0
+                        scroll?.smoothScrollTo(0, 0)
+                    } else go(s)
+                }
             }
             item.addView(iconView(act, icon, if (sel) PURPLE else p.sub, 22).apply {
                 (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
