@@ -81,8 +81,13 @@ class HomeUi(private val act: Activity) {
         }
         val body = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(act, 16), dp(act, 14), dp(act, 16), dp(act, 20))
+            // v2.2.4: header near the top edge (status area used, not
+            // wasted); generous bottom padding so the last card scrolls
+            // fully clear of the floating navbar instead of peeking cut
+            // behind it.
+            setPadding(dp(act, 16), dp(act, 10), dp(act, 16), dp(act, 36))
         }
+        sc.clipToPadding = false
         when (screen) {
             "Home" -> home(body); "Accounts" -> accounts(body)
             "Settings" -> settings(body); "More" -> more(body)
@@ -1064,15 +1069,22 @@ class HomeUi(private val act: Activity) {
     }
 
     private fun bottomNav(): View {
+        // v2.2.4: proper floating pill — enough wrapper padding on every
+        // side for the shadow to render cleanly (tight padding + 6dp
+        // elevation clipped/smeared the shadow at the screen edges in
+        // the user screenshot), lavender to the bottom edge, clean
+        // margin above the gesture area.
         val wrap = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(act, 14), dp(act, 4), dp(act, 14), dp(act, 12))
+            setPadding(dp(act, 16), dp(act, 10), dp(act, 16), dp(act, 14))
             setBackgroundColor(p.bg)
+            clipChildren = false
+            clipToPadding = false
         }
         val nav = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(act, 24, p.card, p.line)
-            elevation = dp(act, 6).toFloat()
+            elevation = dp(act, 3).toFloat()
             setPadding(dp(act, 6), dp(act, 6), dp(act, 6), dp(act, 6))
         }
         val items = listOf(

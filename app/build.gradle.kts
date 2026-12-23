@@ -21,8 +21,8 @@ android {
         applicationId = appId
         minSdk = 28
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.2.3"
+        versionCode = 9
+        versionName = "2.2.4"
     }
     signingConfigs {
         if (hasReleaseKeystore) {

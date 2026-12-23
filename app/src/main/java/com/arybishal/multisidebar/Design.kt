@@ -148,13 +148,26 @@ fun applyFullscreenWindow(w: Window?, root: View, bg: Int) {
             val baseR = root.paddingRight; val baseB = root.paddingBottom
             root.setOnApplyWindowInsetsListener { v, insets ->
                 val cut = insets.getInsets(WindowInsets.Type.displayCutout())
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
                 val gesture = insets.getInsets(WindowInsets.Type.systemGestures())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
-                // Cutout only at top/sides — NOT systemBars, or hidden bars
-                // still reserve a strip. Bottom: keyboard, else just enough
-                // to keep the floating nav above the gesture area.
-                v.setPadding(baseL + cut.left, baseT + cut.top, baseR + cut.right,
-                    baseB + maxOf(ime.bottom, minOf(gesture.bottom, dp(v.context, 24))))
+                // v2.2.4: use the notification/status area. The display-
+                // cutout safe inset reserves the full status-bar height
+                // even with bars hidden, leaving a huge empty lavender
+                // band above the header (user screenshot). While bars are
+                // hidden, cap the top inset to a small cutout-safe margin
+                // so the header sits near the top edge; when the user
+                // swipes the bars back in, pad by the real status-bar
+                // height so content never sits under the clock/camera.
+                val statusVisible = insets.isVisible(WindowInsets.Type.statusBars())
+                val topInset = if (statusVisible) maxOf(bars.top, cut.top)
+                    else minOf(cut.top, dp(v.context, 6))
+                val navVisible = insets.isVisible(WindowInsets.Type.navigationBars())
+                val bottomInset = maxOf(ime.bottom,
+                    if (navVisible) bars.bottom
+                    else minOf(gesture.bottom, dp(v.context, 16)))
+                v.setPadding(baseL + cut.left, baseT + topInset,
+                    baseR + cut.right, baseB + bottomInset)
                 insets
             }
             root.requestApplyInsets()
@@ -219,10 +232,14 @@ fun applySheetWindow(w: Window?, root: View) {
             hideBars(w)
             val baseBottom = root.paddingBottom
             root.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
                 val gesture = insets.getInsets(WindowInsets.Type.systemGestures())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
+                val navVisible = insets.isVisible(WindowInsets.Type.navigationBars())
                 v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight,
-                    baseBottom + maxOf(ime.bottom, minOf(gesture.bottom, dp(v.context, 24))))
+                    baseBottom + maxOf(ime.bottom,
+                        if (navVisible) bars.bottom
+                        else minOf(gesture.bottom, dp(v.context, 16))))
                 insets
             }
             root.requestApplyInsets()

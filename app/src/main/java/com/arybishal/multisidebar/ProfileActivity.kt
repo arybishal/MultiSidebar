@@ -262,6 +262,7 @@ abstract class ProfileActivity : Activity() {
 
         dockBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(p.bg)
+            clipChildren = false; clipToPadding = false
         }
         content.addView(dockBox)
         refreshTabs()
@@ -353,11 +354,18 @@ abstract class ProfileActivity : Activity() {
     private fun refreshDock() {
         if (!::dockBox.isInitialized) return
         dockBox.removeAllViews()
-        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipChildren = false; clipToPadding = false
+        }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(this@ProfileActivity, 8), dp(this@ProfileActivity, 4),
-                dp(this@ProfileActivity, 8), dp(this@ProfileActivity, 6))
+            // v2.2.4: same clean floating treatment as the bottom navbar —
+            // room for item shadows, clean margin above the gesture area,
+            // lavender to the bottom edge.
+            setPadding(dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 8),
+                dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 12))
+            clipChildren = false; clipToPadding = false
         }
         for (acc in Store.accounts(this)) {
             val active = acc.slot == slot
