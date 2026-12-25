@@ -23,8 +23,13 @@ object AppLock {
     } catch (e: Exception) { false }
 
     fun setEnabled(ctx: Context, on: Boolean) {
-        if (on) file(ctx).writeText("on:${System.currentTimeMillis()}")
-        else file(ctx).delete()
+        if (on) {
+            file(ctx).writeText("on:${System.currentTimeMillis()}")
+            // Privacy (QA fix): enabling app lock deletes every stored
+            // page snapshot immediately; Snapshot's epoch guard also
+            // stops queued async captures recreating them.
+            try { Snapshot.clearAll(ctx) } catch (e: Exception) {}
+        } else file(ctx).delete()
     }
 
     fun markUnlocked(ctx: Context) {

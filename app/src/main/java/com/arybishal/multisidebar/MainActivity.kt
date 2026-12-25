@@ -37,11 +37,18 @@ class MainActivity : Activity() {
             try { Updater.check(this, manual = false) }
             catch (e: Exception) { }
             try { KeepAliveService.sync(this) } catch (e: Exception) { }
+            // Startup deferral: Library migration/indexing and preload
+            // run off the first frame, on a background thread.
+            Thread {
+                try { Store.ensureLibrary(this) } catch (e: Exception) {}
+                try {
+                    if (Store.flag(this, "fastPreload"))
+                        Store.accounts(this).forEach { Store.genForSlot(this, it.slot) }
+                } catch (e: Exception) {}
+            }.start()
+            // Enforce warm budget for any profile processes left alive.
+            try { Store.enforceWarmBudget(this, null) } catch (e: Exception) {}
         }, 700)
-        try {
-            if (Store.flag(this, "fastPreload"))
-                Store.accounts(this).forEach { Store.genForSlot(this, it.slot) }
-        } catch (e: Exception) { }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -55,7 +62,33 @@ class MainActivity : Activity() {
         AppLock.check(this)
         // onCreate already rendered; rebuilding again on the first
         // resume replayed the entrance animation (open/close glitch).
-        if (firstResume) firstResume = false else refresh()
+        if (firstResume) firstResume = false else {
+            refresh()
+            // At Home only warm spaces may stay alive (Balanced: 1,
+            // Low: 0, Performance: 2); excess/closed release, login kept.
+            try { Store.enforceWarmBudget(this, null) } catch (e: Exception) {}
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        try { Store.flushWrites(this) } catch (e: Exception) {}
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        Favicon.clearMemory()
+        // Memory pressure: drop all warm spaces, keep data/logins safe.
+        try { Store.enforceWarmBudget(this, null, budgetOverride = 0) }
+        catch (e: Exception) {}
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        Favicon.clearMemory()
+        try { Store.enforceWarmBudget(this, null, budgetOverride = 0) }
+        catch (e: Exception) {}
     }
 
     @Deprecated("Deprecated in Java")
@@ -90,31 +123,57 @@ class MainActivity : Activity() {
         try {
             when (requestCode) {
                 REQ_EXPORT -> {
-                    contentResolver.openOutputStream(uri)?.use {
-                        it.write(Store.exportJson(this).toByteArray())
-                    }
-                    Toast.makeText(this, "Backup exported (no logins included)",
-                        Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Exporting backup\u2026",
+                        Toast.LENGTH_SHORT).show()
+                    Thread {
+                        try {
+                            Store.flushWrites(this)
+                            contentResolver.openOutputStream(uri)?.use {
+                                it.write(Store.exportJson(this).toByteArray())
+                            }
+                            runOnUiThread {
+                                Toast.makeText(this,
+                                    "Backup exported (no logins included)",
+                                    Toast.LENGTH_LONG).show()
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                Toast.makeText(this,
+                                    "Backup failed: ${e.message}",
+                                    Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.start()
                 }
                 REQ_IMPORT -> {
-                    val text = contentResolver.openInputStream(uri)
-                        ?.bufferedReader()?.readText() ?: ""
-                    val ok = Store.importJson(this, text)
-                    Toast.makeText(this,
-                        if (ok) "Backup imported" else "That file is not a Multi Sidebar backup",
-                        Toast.LENGTH_LONG).show()
-                    refresh()
+                    Thread {
+                        val text = contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.readText() ?: ""
+                        val ok = Store.importJson(this, text)
+                        Store.flushWrites(this)
+                        runOnUiThread {
+                            Toast.makeText(this,
+                                if (ok) "Backup imported" else "That file is not a Multi Sidebar backup",
+                                Toast.LENGTH_LONG).show()
+                            refresh()
+                        }
+                    }.start()
                 }
                 REQ_LIB_IMPORT -> {
-                    val text = contentResolver.openInputStream(uri)
-                        ?.bufferedReader()?.readText() ?: ""
-                    val added = try { Store.importLibraryJson(this, text) }
-                        catch (e: Exception) { -1 }
-                    Toast.makeText(this,
-                        if (added >= 0) "Library imported: $added new items (nothing overwritten)"
-                        else "That file is not a Library backup",
-                        Toast.LENGTH_LONG).show()
-                    refresh()
+                    Thread {
+                        val text = contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.readText() ?: ""
+                        val added = try { Store.importLibraryJson(this, text) }
+                            catch (e: Exception) { -1 }
+                        Store.flushWrites(this)
+                        runOnUiThread {
+                            Toast.makeText(this,
+                                if (added >= 0) "Library imported: $added new items (nothing overwritten)"
+                                else "That file is not a Library backup",
+                                Toast.LENGTH_LONG).show()
+                            refresh()
+                        }
+                    }.start()
                 }
                 REQ_FULL_EXPORT -> {
                     val pw = pendingBackupPassword

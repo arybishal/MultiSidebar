@@ -273,7 +273,7 @@ enum class Icon {
     PIN, TRASH, COPY, SHARE, CLOCK, BELL, SHIELD, DOWNLOAD, UPLOAD, TEXT,
     EYE, REFRESH, LOGO, TIMER, BOOK, KEY, MOON, INFO, STAR, PAUSE, PLAY,
     UP, DOWN, HEART, GLOBE, FOLDER, ARCHIVE, IMAGE, VIDEO, WRITING,
-    CODE, BUSINESS, JOB, SPACES, PHONE, MONITOR
+    CODE, BUSINESS, JOB, SPACES, PHONE, MONITOR, MEMORY, FILE
 }
 
 class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
@@ -349,8 +349,9 @@ class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
             Icon.SHARE -> { circle(6f,12f,2.6f); circle(17.5f,5.5f,2.6f); circle(17.5f,18.5f,2.6f)
                 line(8.3f,10.8f,15.2f,6.7f); line(8.3f,13.2f,15.2f,17.3f) }
             Icon.CLOCK, Icon.TIMER -> { circle(12f,12f,8.5f); path(12f,7.5f,12f,12f,15.5f,14f) }
-            Icon.BELL -> { path(6f,16f,6f,10.5f,12f,4.5f,18f,10.5f,18f,16f,4.5f,16f,19.5f,16f)
-                arc(9.5f,16.5f,5f,4.5f,0f,180f) }
+            Icon.BELL -> { arc(6.5f,4f,11f,11f,180f,180f)
+                path(6.5f,9.5f,5f,16.5f,19f,16.5f,17.5f,9.5f)
+                arc(9.8f,16.8f,4.4f,4f,0f,180f) }
             Icon.SHIELD -> { path(12f,3.5f,19f,6f,19f,12f,12f,20.5f,5f,12f,5f,6f, close = true); path(9f,12f,11.2f,14.2f,15.5f,9.5f) }
             Icon.DOWNLOAD -> { line(12f,4f,12f,15f); path(6.5f,10f,12f,15.5f,17.5f,10f); line(5f,20f,19f,20f) }
             Icon.UPLOAD -> { line(12f,15f,12f,4f); path(6.5f,9f,12f,3.5f,17.5f,9f); line(5f,20f,19f,20f) }
@@ -387,6 +388,16 @@ class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
             Icon.SPACES -> { circle(8.5f,12f,4.8f); circle(15.5f,12f,4.8f) }
             Icon.PHONE -> { rect(7f,2.5f,10f,19f,2.5f); line(10.5f,18.8f,13.5f,18.8f) }
             Icon.MONITOR -> { rect(3f,4.5f,18f,12f,2f); line(12f,16.5f,12f,20f); line(8.5f,20.5f,15.5f,20.5f) }
+            Icon.FILE -> { // document with folded corner (Media files)
+                path(7f,3.5f,14f,3.5f,17.5f,7f,17.5f,20.5f,7f,20.5f, close = true)
+                path(14f,3.5f,14f,7f,17.5f,7f); line(9.5f,12f,15f,12f)
+                line(9.5f,15.5f,15f,15.5f) }
+            Icon.MEMORY -> { // memory chip: body, core, pins (distinct from BOLT)
+                rect(7f,7f,10f,10f,2f); rect(10f,10f,4f,4f,1f)
+                line(9.5f,7f,9.5f,4f); line(12f,7f,12f,4f); line(14.5f,7f,14.5f,4f)
+                line(9.5f,20f,9.5f,17f); line(12f,20f,12f,17f); line(14.5f,20f,14.5f,17f)
+                line(7f,9.5f,4f,9.5f); line(7f,12f,4f,12f); line(7f,14.5f,4f,14.5f)
+                line(20f,9.5f,17f,9.5f); line(20f,12f,17f,12f); line(20f,14.5f,17f,14.5f) }
         }
     }
 }
@@ -613,14 +624,18 @@ fun pastelIcon(ctx: Context, icon: Icon, index: Int, sizeDp: Int = 46): View {
 }
 
 fun fadeIn(v: View) {
+    val ms = animMs(v.context, 220)
+    if (ms == 0L) { v.alpha = 1f; return }
     v.alpha = 0f
-    v.animate().alpha(1f).setDuration(220).start()
+    v.animate().alpha(1f).setDuration(ms).start()
 }
 
 fun slideIn(v: View, ctx: Context) {
     try { slideInInner(v, ctx) } catch (e: Exception) { v.alpha = 1f; v.translationY = 0f }
 }
 private fun slideInInner(v: View, ctx: Context) {
+    // Reduced motion / Low mode: no stagger, content appears at once.
+    if (reducedMotion(ctx)) { v.alpha = 1f; v.translationY = 0f; return }
     // 260ms fade+slide, staggered children capped at 12 (no lag).
     v.alpha = 0f; v.translationY = dp(ctx, 16).toFloat()
     v.animate().alpha(1f).translationY(0f).setDuration(260)

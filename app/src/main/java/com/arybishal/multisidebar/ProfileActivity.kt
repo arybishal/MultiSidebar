@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,6 +13,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.MediaScannerConnection
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -22,6 +24,7 @@ import android.os.Environment
 import android.os.Message
 import android.os.Process
 import android.provider.MediaStore
+import android.util.Base64
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import android.view.Gravity
@@ -29,6 +32,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
@@ -46,15 +51,25 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 /**
  * One account = one activity in its own process (see App.kt). This screen
  * is only a shell: top bar + sidebar drawer + a WebView showing the
- * official site. The app injects no script, reads no page content, and
- * never sees credentials — sign-in happens on the official pages.
+ * official site. No script is injected for browsing or tracking and the
+ * app never reads page content or sees credentials — sign-in happens on
+ * the official pages. The only bridge is the download saver, which runs
+ * solely when the user taps a download (blob:/data: files) and only for
+ * a native-initiated, token-guarded session.
  */
 abstract class ProfileActivity : Activity() {
     abstract val slot: Int
@@ -117,6 +132,138 @@ abstract class ProfileActivity : Activity() {
         }
     }
 
+    // v3.3.0 live WebView budget: non-warm/closed spaces release their
+    // WebView + process. Login, cookies, storage, slot and generation
+    // are NEVER touched by a release (unlike clearAndClose).
+    @Volatile private var resumedFlag = false
+    @Volatile private var releasing = false
+    // QA fix (foreground kill race): every pending release carries a
+    // generation; onResume/onNewIntent bump it, cancelling the pending
+    // destroy+kill even if this same space is reopened inside the
+    // grace window. The kill itself re-checks generation + resumed.
+    @Volatile private var releaseGen = 0L
+    private var lastReleaseToken = 0L
+    private val perfHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var overlay: FrameLayout? = null
+    private var overlayProgress: ProgressBar? = null
+    private var overlayShownAt = 0L
+    private var pageLoadedOnce = false
+    private var lastSnapshotAt = 0L
+
+    private val releaseReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val slots = intent.getIntArrayExtra("slots") ?: return
+            if (slot !in slots) return
+            val token = intent.getLongExtra("token", 0)
+            if (token < lastReleaseToken) return // stale enforcement
+            lastReleaseToken = token
+            scheduleReleaseCheck()
+        }
+    }
+
+    /** Release only if still background and still outside the budget
+     *  after a delay — a space being opened (resumed / back inside the
+     *  kept set) is never killed by a stale enforcement. */
+    /** True while the user is mid-flow that pauses this activity but
+     *  expects to return: file picker/upload, permission prompt, or an
+     *  in-progress blob/data download. Release checks defer while busy
+     *  (QA fix: trim/broadcast must not kill a picker-paused space). */
+    private fun busyExpectingReturn(): Boolean =
+        fileCallback != null || pendingPermission != null ||
+            downloadSessions.isNotEmpty()
+
+    private fun scheduleReleaseCheck() {
+        perfHandler.postDelayed({
+            if (resumedFlag || releasing) return@postDelayed
+            if (busyExpectingReturn()) { scheduleReleaseCheck(); return@postDelayed }
+            val acc = Store.account(this, slot)
+            if (acc == null || acc.closed || !Store.isKeptWarm(this, slot))
+                releaseAndKill()
+        }, 900)
+    }
+
+    /** Cancel any pending release: this space is being opened again. */
+    private fun cancelPendingRelease() {
+        releaseGen++
+        releasing = false
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        cancelPendingRelease()
+    }
+
+    /** Free this space's WebView/process memory, keeping the login.
+     *  Cookies are flushed and the last page saved first, so reopening
+     *  returns to the same page still signed in. */
+    fun releaseAndKill() {
+        if (releasing || resumedFlag || busyExpectingReturn()) return
+        releasing = true
+        val gen = ++releaseGen
+        try {
+            captureSnapshot(force = true)
+            CookieManager.getInstance().flush()
+            if (::webView.isInitialized) {
+                webView.url?.let { Store.setLastUrl(this, slot, it) }
+            }
+            Store.flushWrites(this)
+        } catch (e: Exception) {}
+        // Grace window BEFORE destroying anything: if the user reopens
+        // this same space meanwhile, onResume/onNewIntent bump
+        // releaseGen and this release is cancelled with the WebView
+        // fully intact. Only after the window, still background and
+        // still outside the kept set, do we destroy + finish + kill.
+        perfHandler.postDelayed({
+            if (gen != releaseGen || resumedFlag) { releasing = false; return@postDelayed }
+            if (busyExpectingReturn()) { releasing = false; scheduleReleaseCheck(); return@postDelayed }
+            val acc = Store.account(this, slot)
+            if (acc != null && !acc.closed && Store.isKeptWarm(this, slot)) {
+                releasing = false; return@postDelayed
+            }
+            try {
+                CookieManager.getInstance().flush()
+                if (::webView.isInitialized) {
+                    webView.url?.let { Store.setLastUrl(this, slot, it) }
+                    Store.flushWrites(this)
+                    try { webView.stopLoading() } catch (e: Exception) {}
+                    try { webView.onPause() } catch (e: Exception) {}
+                    try { (webView.parent as? ViewGroup)?.removeView(webView) }
+                    catch (e: Exception) {}
+                    try { webView.destroy() } catch (e: Exception) {}
+                }
+            } catch (e: Exception) {}
+            try { finish() } catch (e: Exception) {}
+            // Process must die to actually return WebView/renderer
+            // memory; data directory (login) on disk is untouched.
+            // Final re-check immediately before kill: a reopen inside
+            // this last window cancels the kill (new activity keeps
+            // the process; only the old WebView was destroyed).
+            Thread {
+                Thread.sleep(300)
+                if (gen == releaseGen && !resumedFlag)
+                    Process.killProcess(Process.myPid())
+            }.start()
+        }, 700)
+    }
+
+    private fun captureSnapshot(force: Boolean = false) {
+        if (!::webView.isInitialized || !pageLoadedOnce) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSnapshotAt < 5000) return
+        lastSnapshotAt = now
+        val gen = Store.account(this, slot)?.gen ?: return
+        Snapshot.capture(this, slot, gen, webView)
+    }
+
+    private fun hideOverlay() {
+        val o = overlay ?: return
+        if (o.visibility != View.VISIBLE) return
+        val ms = animMs(this, 200)
+        if (ms == 0L) { o.visibility = View.GONE; return }
+        o.animate().alpha(0f).setDuration(ms)
+            .withEndAction { o.visibility = View.GONE; o.alpha = 1f }.start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val account = Store.account(this, slot)
@@ -128,8 +275,17 @@ abstract class ProfileActivity : Activity() {
             clearReceiver, IntentFilter(Store.ACTION_CLEAR_PROFILE),
             Context.RECEIVER_NOT_EXPORTED
         )
+        registerReceiver(
+            releaseReceiver, IntentFilter(Store.ACTION_RELEASE_PROFILE),
+            Context.RECEIVER_NOT_EXPORTED
+        )
         buildUi(account)
-        Updater.check(this, manual = false)
+        // Startup deferral: update check after first frame / page start.
+        perfHandler.postDelayed({
+            try { Updater.check(this, manual = false) } catch (e: Exception) {}
+        }, 1500)
+        // Never leave the switch overlay stuck on a slow/error page.
+        perfHandler.postDelayed({ hideOverlay() }, 8000)
         if (savedInstanceState == null) {
             // Return to this tab's last muse.ai page; the saved login in
             // this profile's own storage makes it open already signed in.
@@ -308,6 +464,63 @@ abstract class ProfileActivity : Activity() {
         root.addView(content)
         applyFullscreen(this, root)
 
+        // Instant switch screen (v3.3.0): identity + snapshot + progress
+        // shown immediately while the page (re)loads underneath, so
+        // switching never shows a blank white WebView. Hidden on page
+        // finish / high progress / error / timeout. Snapshot is skipped
+        // entirely when app lock is on (privacy).
+        overlayShownAt = System.currentTimeMillis()
+        val cat0 = category()
+        val ov = FrameLayout(this).apply { setBackgroundColor(p.bg) }
+        val ovCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(this@ProfileActivity, 24), dp(this@ProfileActivity, 48),
+                dp(this@ProfileActivity, 24), dp(this@ProfileActivity, 24))
+        }
+        ovCol.addView(faviconTile(this, cat0, 56))
+        ovCol.addView(label(this, account.name, 20f, p.ink, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(this@ProfileActivity, 14), 0, 0); maxLines = 1
+        })
+        ovCol.addView(label(this,
+            cat0.name + " \u00b7 " + (UrlPolicy.hostOf(homeUrl()) ?: ""),
+            13f, p.sub).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(this@ProfileActivity, 4), 0, 0); maxLines = 1
+        })
+        overlayProgress = ProgressBar(this, null,
+            android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = 5
+            progressTintList = android.content.res.ColorStateList.valueOf(PURPLE)
+            layoutParams = LinearLayout.LayoutParams(
+                dp(this@ProfileActivity, 180), dp(this@ProfileActivity, 4)
+            ).apply { topMargin = dp(this@ProfileActivity, 18) }
+        }
+        ovCol.addView(overlayProgress)
+        ovCol.addView(label(this, "Opening ${account.name}\u2026", 12.5f, p.sub).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(this@ProfileActivity, 10), 0, 0)
+        })
+        val snapImg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(this@ProfileActivity, 380)
+            ).apply { topMargin = dp(this@ProfileActivity, 20) }
+        }
+        ovCol.addView(snapImg)
+        ov.addView(ovCol, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(ov, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        overlay = ov
+        Snapshot.load(this, slot, account.gen) { bmp ->
+            if (bmp != null && overlay?.visibility == View.VISIBLE) {
+                snapImg.setImageBitmap(bmp); snapImg.visibility = View.VISIBLE
+            }
+        }
+
         scrim = View(this).apply {
             setBackgroundColor(Color.argb(120, 22, 20, 46))
             visibility = View.GONE
@@ -444,12 +657,12 @@ abstract class ProfileActivity : Activity() {
         drawerBox.visibility = View.VISIBLE
         scrim.visibility = View.VISIBLE
         drawerBox.translationX = -drawerBox.width.toFloat().coerceAtLeast(dp(this, 320).toFloat())
-        drawerBox.animate().translationX(0f).setDuration(180).start()
+        drawerBox.animate().translationX(0f).setDuration(animMs(this, 220)).start()
         drawerOpen = true
     }
 
     private fun closeDrawer() {
-        drawerBox.animate().translationX(-drawerBox.width.toFloat()).setDuration(160)
+        drawerBox.animate().translationX(-drawerBox.width.toFloat()).setDuration(animMs(this, 200))
             .withEndAction { drawerBox.visibility = View.GONE }.start()
         scrim.visibility = View.GONE
         drawerOpen = false
@@ -579,8 +792,13 @@ abstract class ProfileActivity : Activity() {
         } catch (e: Exception) { }
         wv.webViewClient = ShellClient()
         wv.webChromeClient = ShellChrome()
+        // Download saver bridge: present but inert — it only accepts
+        // chunks for a token-guarded session native code initiated
+        // after the user tapped a blob:/data: download.
+        try { wv.addJavascriptInterface(downloadBridge, "MultiSidebarDownload") }
+        catch (e: Exception) {}
         wv.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
-            download(url, contentDisposition, mimeType)
+            download(wv, url, contentDisposition, mimeType)
         }
         if (wv === webView) {
             wv.setFindListener { active, total, _ ->
@@ -672,6 +890,8 @@ abstract class ProfileActivity : Activity() {
         override fun onPageFinished(view: WebView, url: String) {
             CookieManager.getInstance().flush()
             if (view === webView) {
+                pageLoadedOnce = true
+                hideOverlay()
                 loading = false
                 progress.visibility = View.GONE
                 updateDomainBar(url)
@@ -694,6 +914,7 @@ abstract class ProfileActivity : Activity() {
         ) {
             super.onReceivedError(view, request, error)
             if (view === webView && request.isForMainFrame) {
+                hideOverlay()
                 loading = false
                 progress.visibility = View.GONE
                 updateNavButtons()
@@ -714,6 +935,11 @@ abstract class ProfileActivity : Activity() {
 
     private inner class ShellChrome : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
+            // Progress never jumps backward on the switch overlay.
+            overlayProgress?.let {
+                if (newProgress > it.progress) it.progress = newProgress
+            }
+            if (newProgress >= 85) hideOverlay()
             progress.progress = newProgress
             progress.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
         }
@@ -805,25 +1031,387 @@ abstract class ProfileActivity : Activity() {
         }
     }
 
-    private fun download(url: String, contentDisposition: String?, mimeType: String?) {
-        if (!url.startsWith("https://")) {
-            Toast.makeText(this, "This download type is not supported here", Toast.LENGTH_LONG).show()
-            return
-        }
-        try {
-            val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            val request = DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(name)
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-                mimeType?.let { setMimeType(it) }
-            }
-            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-            Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Download failed to start", Toast.LENGTH_SHORT).show()
+
+    // ---- Downloads: every space download saves to Downloads/MultiSidebar ----
+    // https/http -> DownloadManager with this space's cookies + UA.
+    // blob:/data: -> token-guarded JS bridge streams the file in 256KB
+    // base64 chunks to MediaStore (API 29+, Download/MultiSidebar) or a
+    // legacy public Downloads/MultiSidebar file (API 28, permission).
+    private class DlRequest(val wv: WebView, val url: String,
+                            val cd: String?, val mime: String?)
+    private var pendingDownload: DlRequest? = null
+
+    private class DlSession(val token: String, var name: String,
+                            var mime: String?) {
+        var out: OutputStream? = null
+        var uri: Uri? = null          // MediaStore entry (API 29+)
+        var file: File? = null        // legacy file (API 28)
+        var expected: Long = -1
+        var written: Long = 0
+        @Volatile var lastActivity: Long = System.currentTimeMillis()
+    }
+    private val downloadSessions =
+        java.util.concurrent.ConcurrentHashMap<String, DlSession>()
+
+    private fun toastDl(msg: String, long: Boolean = false) {
+        runOnUiThread {
+            try { Toast.makeText(this, msg,
+                if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show() }
+            catch (e: Exception) {}
         }
     }
+
+    private fun sanitizeName(raw: String): String {
+        var n = raw.substringAfterLast('/').substringAfterLast('\\')
+            .map { c -> if (c in "\\/:*?\"<>|" || c.code < 32) '_' else c }
+            .joinToString("")
+            .trim().trim('.')
+        if (n.isBlank()) n = "download"
+        if (n.length > 120) {
+            val ext = n.substringAfterLast('.', "")
+            n = n.take(110) + if (ext.isNotBlank() && ext.length <= 8) ".$ext" else ""
+        }
+        return n
+    }
+
+    private fun extForMime(mime: String?): String? {
+        val m = mime?.substringBefore(';')?.trim()?.lowercase() ?: return null
+        return MimeTypeMap.getSingleton().getExtensionFromMimeType(m) ?: when (m) {
+            "video/mp4" -> "mp4"; "video/webm" -> "webm"
+            "video/quicktime" -> "mov"; "image/png" -> "png"
+            "image/jpeg" -> "jpg"; "image/webp" -> "webp"
+            "image/gif" -> "gif"; "audio/mpeg" -> "mp3"
+            "audio/wav", "audio/x-wav" -> "wav"; "application/pdf" -> "pdf"
+            "text/plain" -> "txt"; "application/zip" -> "zip"
+            else -> null
+        }
+    }
+
+    /** Filename: Content-Disposition wins, else URL guess, else a
+     *  timestamped name; extension filled from mime when missing/generic. */
+    private fun downloadName(url: String, cd: String?, mime: String?): String {
+        var name: String? = null
+        if (!cd.isNullOrBlank()) {
+            val star = Regex("""filename\*\s*=\s*(?:UTF-8'')?"?([^";]+)"?""",
+                RegexOption.IGNORE_CASE).find(cd)
+            val plain = Regex("""filename\s*=\s*"?([^";]+)"?""",
+                RegexOption.IGNORE_CASE).find(cd)
+            name = (star ?: plain)?.groupValues?.get(1)?.trim()
+            name = try { java.net.URLDecoder.decode(name ?: "", "UTF-8") }
+                   catch (e: Exception) { name }
+        }
+        if (name.isNullOrBlank() && (url.startsWith("http://") ||
+                url.startsWith("https://"))) {
+            name = try { URLUtil.guessFileName(url, cd, mime) }
+                   catch (e: Exception) { null }
+        }
+        val generic = name.isNullOrBlank() ||
+            name.equals("download", true) || name.equals("download.bin", true) ||
+            name.equals("blob", true)
+        if (generic) {
+            val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            name = "multisidebar-$ts"
+        }
+        name = sanitizeName(name!!)
+        val ext = extForMime(mime)
+        val hasExt = name.contains('.') &&
+            name.substringAfterLast('.').length in 1..8 &&
+            !name.endsWith(".bin", true)
+        if (!hasExt && ext != null)
+            name = name.removeSuffix(".bin") + "." + ext
+        return name
+    }
+
+    private fun needsStoragePermission(): Boolean =
+        Build.VERSION.SDK_INT <= 28 &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                PackageManager.PERMISSION_GRANTED
+
+    private fun download(wv: WebView, url: String,
+                         contentDisposition: String?, mimeType: String?) {
+        val scheme = try { Uri.parse(url).scheme?.lowercase() }
+                     catch (e: Exception) { null }
+            ?: url.substringBefore(':', "").lowercase()
+        when (scheme) {
+            "https", "http" -> {
+                if (needsStoragePermission()) {
+                    pendingDownload = DlRequest(wv, url, contentDisposition, mimeType)
+                    requestPermissions(
+                        arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                        REQ_STORAGE)
+                    return
+                }
+                downloadHttp(wv, url, contentDisposition, mimeType)
+            }
+            "blob", "data" -> {
+                if (needsStoragePermission()) {
+                    pendingDownload = DlRequest(wv, url, contentDisposition, mimeType)
+                    requestPermissions(
+                        arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                        REQ_STORAGE)
+                    return
+                }
+                downloadBlob(wv, url, contentDisposition, mimeType)
+            }
+            else -> toastDl(
+                "Downloads of type \"$scheme:\" can't be saved here", true)
+        }
+    }
+
+    private fun downloadHttp(wv: WebView, url: String,
+                             cd: String?, mimeType: String?) {
+        try {
+            val name = downloadName(url, cd, mimeType)
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                setTitle(name)
+                setDescription("MultiSidebar download")
+                setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                // Dedicated app folder, visible in the file manager.
+                setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS, "MultiSidebar/$name")
+                @Suppress("DEPRECATION")
+                allowScanningByMediaScanner()
+                mimeType?.substringBefore(';')?.trim()
+                    ?.takeIf { it.isNotBlank() }?.let { setMimeType(it) }
+                // Authenticated downloads: this space's cookies + UA,
+                // so the server returns the file, not a login page.
+                try {
+                    CookieManager.getInstance().getCookie(url)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { addRequestHeader("Cookie", it) }
+                } catch (e: Exception) {}
+                try {
+                    val ua = wv.settings.userAgentString
+                        ?: WebSettings.getDefaultUserAgent(this@ProfileActivity)
+                    if (!ua.isNullOrBlank()) addRequestHeader("User-Agent", ua)
+                } catch (e: Exception) {}
+            }
+            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager)
+                .enqueue(request)
+            toastDl("Downloading $name to Downloads/MultiSidebar…")
+            Media.recordSource(this, name, account()?.name ?: "Space",
+                "downloaded", null, mimeType, 0)
+        } catch (e: Exception) {
+            toastDl("Download failed to start: ${e.message ?: "error"}", true)
+        }
+    }
+
+    /** blob:/data: — fetch in page context (only place the blob exists),
+     *  stream to native in chunks. Runs ONLY on this user download tap. */
+    private fun downloadBlob(wv: WebView, url: String,
+                             cd: String?, mimeType: String?) {
+        val name = downloadName(url, cd, mimeType)
+        val token = UUID.randomUUID().toString()
+        val session = DlSession(token, name, mimeType)
+        downloadSessions[token] = session
+        toastDl("Downloading $name to Downloads/MultiSidebar…")
+        // Watchdog: a session with no activity for 2 minutes fails loudly
+        // and cleans its partial file instead of hanging forever.
+        perfHandler.postDelayed(object : Runnable {
+            override fun run() {
+                val s = downloadSessions[token] ?: return
+                if (System.currentTimeMillis() - s.lastActivity > 120_000)
+                    failSession(s, "timed out")
+                else perfHandler.postDelayed(this, 30_000)
+            }
+        }, 30_000)
+        val js = """
+            (async () => {
+              const B = window.MultiSidebarDownload;
+              try {
+                const r = await fetch(${JSONObject.quote(url)});
+                const b = await r.blob();
+                if (!B.begin(${JSONObject.quote(token)}, b.size, b.type || ""))
+                  return;
+                const CH = 262144;
+                for (let off = 0; off < b.size; off += CH) {
+                  const buf = await b.slice(off, off + CH).arrayBuffer();
+                  const bytes = new Uint8Array(buf);
+                  let bin = "";
+                  for (let i = 0; i < bytes.length; i += 32768)
+                    bin += String.fromCharCode.apply(null,
+                      bytes.subarray(i, i + 32768));
+                  if (!B.chunk(${JSONObject.quote(token)}, btoa(bin)))
+                    return;
+                }
+                B.finish(${JSONObject.quote(token)});
+              } catch (e) {
+                try { B.fail(${JSONObject.quote(token)},
+                  String((e && e.message) || e)); } catch (_) {}
+              }
+            })();
+        """.trimIndent()
+        try {
+            wv.evaluateJavascript(js, null)
+        } catch (e: Exception) {
+            failSession(session, e.message ?: "could not start")
+        }
+    }
+
+    /** Open the destination for a blob/data session once its real
+     *  mime/size are known; corrects the extension from the real mime. */
+    @Synchronized
+    private fun openSessionOutput(s: DlSession, size: Long,
+                                  realMime: String?): Boolean {
+        if (size > MAX_DOWNLOAD_BYTES) {
+            failSessionLocked(s, "file is larger than 500 MB")
+            return false
+        }
+        s.expected = size
+        val mime = realMime?.substringBefore(';')?.trim()
+            ?.takeIf { it.isNotBlank() } ?: s.mime
+        s.mime = mime
+        val ext = extForMime(mime)
+        if (ext != null && !s.name.endsWith(".$ext", true)) {
+            val base = s.name.substringBeforeLast('.', s.name)
+            // Only rewrite generic/missing extensions, keep real names.
+            if (!s.name.contains('.') || s.name.endsWith(".bin", true))
+                s.name = sanitizeName("$base.$ext")
+        }
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, s.name)
+                    mime?.let { put(MediaStore.Downloads.MIME_TYPE, it) }
+                    put(MediaStore.Downloads.RELATIVE_PATH,
+                        "Download/MultiSidebar")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(
+                    MediaStore.Downloads.getContentUri(
+                        MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                    ?: throw IllegalStateException("MediaStore refused the file")
+                s.uri = uri
+                s.out = contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("could not open the file")
+            } else {
+                // API 28 legacy public Downloads/MultiSidebar (permission
+                // was checked/requested before the download started).
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS), "MultiSidebar")
+                if (!dir.exists() && !dir.mkdirs())
+                    throw IllegalStateException("could not create Downloads/MultiSidebar")
+                var f = File(dir, s.name)
+                var i = 1
+                while (f.exists()) {
+                    val base = s.name.substringBeforeLast('.', s.name)
+                    val e = s.name.substringAfterLast('.', "")
+                    f = File(dir, if (e.isBlank()) "$base ($i)"
+                                  else "$base ($i).$e")
+                    i++
+                }
+                s.file = f; s.name = f.name
+                s.out = f.outputStream()
+            }
+            s.lastActivity = System.currentTimeMillis()
+            true
+        } catch (e: Exception) {
+            failSessionLocked(s, e.message ?: "could not create the file")
+            false
+        }
+    }
+
+    @Synchronized
+    private fun finishSessionLocked(s: DlSession) {
+        if (downloadSessions.remove(s.token) == null) return
+        try {
+            s.out?.flush(); s.out?.close(); s.out = null
+            if (s.expected > 0 && s.written != s.expected)
+                throw IllegalStateException(
+                    "incomplete file (${s.written}/${s.expected} bytes)")
+            if (Build.VERSION.SDK_INT >= 29) {
+                s.uri?.let { uri ->
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    contentResolver.update(uri, values, null, null)
+                }
+            } else {
+                s.file?.let { f ->
+                    MediaScannerConnection.scanFile(
+                        this, arrayOf(f.absolutePath),
+                        arrayOf(s.mime), null)
+                }
+            }
+            toastDl("Saved to Downloads/MultiSidebar/${s.name}", true)
+            Media.recordSource(this, s.name, account()?.name ?: "Space",
+                "downloaded", s.uri?.toString(), s.mime, s.written)
+        } catch (e: Exception) {
+            cleanupSessionOutput(s)
+            toastDl("Download failed: ${e.message ?: "error"}", true)
+        }
+    }
+
+    private fun cleanupSessionOutput(s: DlSession) {
+        try { s.out?.close() } catch (e: Exception) {}
+        s.out = null
+        try { s.uri?.let { contentResolver.delete(it, null, null) } }
+        catch (e: Exception) {}
+        try { s.file?.delete() } catch (e: Exception) {}
+    }
+
+    @Synchronized
+    private fun failSessionLocked(s: DlSession, reason: String) {
+        if (downloadSessions.remove(s.token) == null) return
+        cleanupSessionOutput(s)
+        toastDl("Download failed: $reason", true)
+    }
+
+    private fun failSession(s: DlSession, reason: String) =
+        failSessionLocked(s, reason)
+
+    /** Bridge exposed to pages as MultiSidebarDownload. Inert without a
+     *  live native-initiated token; unknown/expired tokens are refused,
+     *  so a page cannot write files on its own. */
+    private val downloadBridge = object {
+        @JavascriptInterface
+        fun begin(token: String, size: Long, mime: String): Boolean {
+            val s = downloadSessions[token] ?: return false
+            return openSessionOutput(s, size, mime.ifBlank { null })
+        }
+
+        @JavascriptInterface
+        fun chunk(token: String, base64: String): Boolean {
+            val s = downloadSessions[token] ?: return false
+            synchronized(this@ProfileActivity) {
+                if (!downloadSessions.containsKey(token)) return false
+                return try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    if (s.written + bytes.size > MAX_DOWNLOAD_BYTES) {
+                        failSessionLocked(s, "file is larger than 500 MB")
+                        return false
+                    }
+                    val out = s.out ?: run {
+                        failSessionLocked(s, "file was not opened")
+                        return false
+                    }
+                    out.write(bytes)
+                    s.written += bytes.size
+                    s.lastActivity = System.currentTimeMillis()
+                    true
+                } catch (e: Exception) {
+                    failSessionLocked(s, e.message ?: "write failed")
+                    false
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun finish(token: String) {
+            val s = downloadSessions[token] ?: return
+            finishSessionLocked(s)
+        }
+
+        @JavascriptInterface
+        fun fail(token: String, reason: String) {
+            val s = downloadSessions[token] ?: return
+            failSessionLocked(s, reason.ifBlank { "page could not read the file" })
+        }
+    }
+
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -836,6 +1424,13 @@ abstract class ProfileActivity : Activity() {
             fileCallback?.onReceiveValue(result)
             fileCallback = null
             cameraUri = null
+            // Media Library: copy picked/camera files to
+            // Downloads/MultiSidebar/Uploads (async, after the upload
+            // result is delivered — never blocks or breaks the upload).
+            result?.forEach { uri ->
+                try { Media.recordUploadAsync(this, uri,
+                    account()?.name ?: "Space") } catch (e: Exception) {}
+            }
         }
     }
 
@@ -843,6 +1438,19 @@ abstract class ProfileActivity : Activity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE) {
+            val pending = pendingDownload; pendingDownload = null
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED &&
+                pending != null) {
+                download(pending.wv, pending.url, pending.cd, pending.mime)
+            } else {
+                Toast.makeText(this,
+                    "Storage permission denied — download not saved. " +
+                        "Allow it to save into Downloads/MultiSidebar.",
+                    Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         if (requestCode == REQ_MEDIA) {
             val req = pendingPermission ?: return
             pendingPermission = null
@@ -898,8 +1506,11 @@ abstract class ProfileActivity : Activity() {
     }
 
     fun goHome() {
-        // Keep profile WebViews warm behind Home (no reload on
-        // return); sessions are flushed in onPause.
+        // Budget (v3.3.0): at most the configured warm spaces stay
+        // alive behind Home; MainActivity enforces on resume and
+        // excess/closed processes release without logout.
+        captureSnapshot()
+        Store.flushWrites(this)
         startActivity(Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -919,14 +1530,22 @@ abstract class ProfileActivity : Activity() {
             CookieManager.getInstance().flush()
             if (::webView.isInitialized)
                 webView.url?.let { Store.setLastUrl(this, slot, it) }
+            Store.flushWrites(this)
             goHome()
-        } else refreshTabs(force = true)
+            // Closed spaces always release WebView/process (login kept).
+            scheduleReleaseCheck()
+        } else {
+            Store.enforceWarmBudget(this, slot)
+            refreshTabs(force = true)
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() = goBackOrHome()
 
     override fun onPause() {
+        resumedFlag = false
+        captureSnapshot()
         super.onPause()
         // Persistence: flush the session and remember this tab's page so
         // closing the app loses nothing and reopening is still logged in.
@@ -935,6 +1554,30 @@ abstract class ProfileActivity : Activity() {
             webView.url?.let { Store.setLastUrl(this, slot, it) }
             webView.onPause()
         }
+        Store.flushWrites(this)
+        // Self-enforce: if we fell out of the warm budget (or were
+        // closed) while switching away, release after a grace delay.
+        scheduleReleaseCheck()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        Favicon.clearMemory()
+        // QA fix: never release immediately on trim — a warm space
+        // paused for file picker/permission/upload/download must
+        // survive. Route through the delayed kept-set recheck (which
+        // also defers while busy); MainActivity trim enforcement
+        // clears the kept set so genuinely excess spaces still go.
+        if (!resumedFlag) scheduleReleaseCheck()
+        else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            Store.enforceWarmBudget(this, slot, budgetOverride = 0)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        Favicon.clearMemory()
+        if (!resumedFlag) scheduleReleaseCheck()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -944,6 +1587,10 @@ abstract class ProfileActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        cancelPendingRelease()
+        resumedFlag = true
+        // This space is active now: move to front, release excess warm.
+        try { Store.enforceWarmBudget(this, slot) } catch (e: Exception) {}
         rehideBars(this)
         AppLock.check(this)
         if (::webView.isInitialized) webView.onResume()
@@ -958,6 +1605,7 @@ abstract class ProfileActivity : Activity() {
 
     override fun onDestroy() {
         try { unregisterReceiver(clearReceiver) } catch (e: Exception) { }
+        try { unregisterReceiver(releaseReceiver) } catch (e: Exception) { }
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
@@ -976,12 +1624,15 @@ abstract class ProfileActivity : Activity() {
                     runOnUiThread { webView.loadUrl(homeUrl()) }
                 }
                 Store.clearLastUrl(this, slot)
+                account()?.let { Snapshot.delete(this, slot, it.gen) }
                 Toast.makeText(this, "Cleared \u2014 sign in again when ready", Toast.LENGTH_SHORT).show()
             }))
     }
 
     /** Wipe only this profile's session/data, then close its process. */
     fun clearAndClose() {
+        account()?.let { Snapshot.delete(this, slot, it.gen) }
+        Store.removeFromWarm(this, slot)
         try {
             if (::webView.isInitialized) {
                 webView.stopLoading()
@@ -1001,6 +1652,8 @@ abstract class ProfileActivity : Activity() {
     companion object {
         private const val REQ_FILE = 1001
         private const val REQ_MEDIA = 1002
+        private const val REQ_STORAGE = 1003
+        private const val MAX_DOWNLOAD_BYTES = 500L * 1024 * 1024
     }
 }
 

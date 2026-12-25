@@ -1,10 +1,12 @@
 package com.arybishal.multisidebar
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 
 data class Account(val slot: Int, var name: String, var color: Int, val gen: Int, var pinned: Boolean = false, var category: String = "Personal", var lastActive: Long = 0, var opens: Int = 0, var catId: String = "muse", var url: String = "", var viewMode: String = "Mobile", var closed: Boolean = false)
 
@@ -27,6 +29,9 @@ object Store {
     const val PHYSICAL_SLOTS = 12
     const val HOME_URL = "https://muse.ai"
     const val ACTION_CLEAR_PROFILE = "com.arybishal.multisidebar.CLEAR_PROFILE"
+    /** v3.3.0: tell non-warm/closed profile processes to release their
+     *  WebView+process WITHOUT clearing cookies/storage/login/slot/gen. */
+    const val ACTION_RELEASE_PROFILE = "com.arybishal.multisidebar.RELEASE_PROFILE"
 
     // Black / white / gray only (approved v2.1 design). Stored colour values
     // from older versions are ignored by the UI, which is monochrome now.
@@ -59,19 +64,39 @@ object Store {
     // re-parsed the JSON on the main thread — a lag source.
     private var cachedRoot: JSONObject? = null
     private var cachedStamp: String = ""
+    // QA fix v3.3.0: exact text of accounts.json as last read/written by
+    // THIS process. Before any write we compare the disk text against it;
+    // a mismatch means another profile process wrote meanwhile, so a
+    // stale async (non-critical) write must abort instead of resurrecting
+    // old state over that process's critical close/remove/library change.
+    private var lastKnownText: String? = null
+    // v3.3.0: writes are serialized+written on a single background
+    // thread with coalescing (accounts.json also holds the Library, so
+    // serializing it on the UI thread was a lag source). cachedRoot is
+    // authoritative while a write is pending; critical writes flush
+    // synchronously via flushWrites().
+    private val writer = Executors.newSingleThreadExecutor()
+    private var pendingRoot: JSONObject? = null
+    private var pendingCtx: Context? = null
+    private var writeScheduled = false
+    private var dirty = false
 
     @Synchronized
     private fun readRoot(ctx: Context): JSONObject {
+        // While our async write is pending, cachedRoot is newer than
+        // the file — never re-read stale disk state over it.
+        if (dirty) cachedRoot?.let { return it }
         val f = file(ctx)
         if (!f.exists()) return defaultRoot()
         val stamp = "${f.lastModified()}:${f.length()}"
         cachedRoot?.let { if (stamp == cachedStamp) return it }
+        val text = try { f.readText() } catch (e: Exception) { null }
         val parsed = try {
-            JSONObject(f.readText())
+            if (text != null) JSONObject(text) else defaultRoot()
         } catch (e: Exception) {
             defaultRoot()
         }
-        cachedRoot = parsed; cachedStamp = stamp
+        cachedRoot = parsed; cachedStamp = stamp; lastKnownText = text
         return parsed
     }
 
@@ -101,13 +126,93 @@ object Store {
     }
 
     @Synchronized
-    private fun writeRoot(ctx: Context, root: JSONObject) {
-        cachedRoot = root; cachedStamp = "" // force stamp refresh
-        val tmp = File(ctx.filesDir, "accounts.json.tmp")
-        tmp.writeText(root.toString())
-        if (!tmp.renameTo(file(ctx))) {
-            file(ctx).writeText(root.toString()); tmp.delete()
+    private fun writeRoot(ctx: Context, root: JSONObject, critical: Boolean = false) {
+        cachedRoot = root; dirty = true
+        if (critical) { pendingRoot = null; writeFileLocked(ctx, root, critical = true); return }
+        pendingRoot = root; pendingCtx = ctx.applicationContext
+        if (!writeScheduled) {
+            writeScheduled = true
+            writer.execute {
+                synchronized(this@Store) {
+                    writeScheduled = false
+                    val r = pendingRoot; val c = pendingCtx
+                    pendingRoot = null
+                    if (r != null && c != null && dirty) writeFileLocked(c, r)
+                }
+            }
         }
+    }
+
+    /** Caller must hold the Store lock. Atomic temp+rename; temp name is
+     *  per-process so profile processes never collide on the temp file.
+     *  Cross-process guard: if the disk text differs from what this
+     *  process last read/wrote, another process changed accounts.json.
+     *  Non-critical (async) writes then ABORT and adopt the disk state
+     *  (losing only this stale non-critical change, e.g. a lastUrl/touch,
+     *  never overwriting a critical close/remove/library change).
+     *  Critical writes merge conservatively: disk-only top-level keys are
+     *  preserved and generation counters never go backwards. */
+    private fun writeFileLocked(ctx: Context, root: JSONObject,
+                                critical: Boolean = false) {
+        try {
+            val diskFile = file(ctx)
+            val diskText = if (diskFile.exists())
+                try { diskFile.readText() } catch (e: Exception) { null }
+                else null
+            var effective = root
+            if (diskText != null && diskText != lastKnownText) {
+                val diskRoot = try { JSONObject(diskText) }
+                    catch (e: Exception) { null }
+                if (diskRoot != null) {
+                    if (!critical) {
+                        // Abort stale write; adopt newer disk state.
+                        cachedRoot = diskRoot
+                        cachedStamp = "${diskFile.lastModified()}:${diskFile.length()}"
+                        lastKnownText = diskText
+                        dirty = false; pendingRoot = null
+                        return
+                    }
+                    // Critical: keep our change, but never drop disk-only
+                    // keys and never lower a slot generation.
+                    val merged = JSONObject(diskText)
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next(); merged.put(k, root.get(k))
+                    }
+                    val diskGens = diskRoot.optJSONObject("gens")
+                    val ourGens = merged.optJSONObject("gens")
+                        ?: JSONObject().also { merged.put("gens", it) }
+                    if (diskGens != null) {
+                        val gk = diskGens.keys()
+                        while (gk.hasNext()) {
+                            val k = gk.next()
+                            ourGens.put(k, maxOf(ourGens.optInt(k, 0),
+                                diskGens.optInt(k, 0)))
+                        }
+                    }
+                    effective = merged; cachedRoot = merged
+                }
+            }
+            val text = effective.toString()
+            val tmp = File(ctx.filesDir,
+                "accounts.json.tmp." + android.os.Process.myPid())
+            tmp.writeText(text)
+            if (!tmp.renameTo(file(ctx))) {
+                file(ctx).writeText(text); tmp.delete()
+            }
+            val f = file(ctx)
+            cachedStamp = "${f.lastModified()}:${f.length()}"
+            lastKnownText = text
+            dirty = false
+        } catch (e: Exception) { /* keep dirty; next write/flush retries */ }
+    }
+
+    /** Synchronously persist any pending write. Call before process
+     *  kill, budget broadcast, backup export and onPause. */
+    @Synchronized
+    fun flushWrites(ctx: Context) {
+        pendingRoot = null
+        if (dirty) cachedRoot?.let { writeFileLocked(ctx, it) }
     }
 
     fun accounts(ctx: Context): MutableList<Account> {
@@ -133,7 +238,7 @@ object Store {
         return list.sortedWith(compareByDescending<Account> { it.pinned }.thenBy { it.slot }).toMutableList()
     }
 
-    private fun saveAccounts(ctx: Context, root: JSONObject, list: List<Account>) {
+    private fun saveAccounts(ctx: Context, root: JSONObject, list: List<Account>, critical: Boolean = false) {
         val arr = JSONArray()
         for (a in list.sortedBy { it.slot }) {
             arr.put(JSONObject().apply {
@@ -142,7 +247,7 @@ object Store {
             })
         }
         root.put("accounts", arr)
-        writeRoot(ctx, root)
+        writeRoot(ctx, root, critical)
     }
 
     fun account(ctx: Context, slot: Int): Account? =
@@ -165,7 +270,7 @@ object Store {
         gens.put(slot.toString(), gen)
         val acc = Account(slot, name.ifBlank { "Space $slot" }, SPACE_COLORS[(slot - 1) % SPACE_COLORS.size], gen, catId = catId, url = url, viewMode = if (viewMode == "PC") "PC" else "Mobile")
         list.add(acc)
-        saveAccounts(ctx, root, list)
+        saveAccounts(ctx, root, list, critical = true) // gen bump must persist
         return acc
     }
 
@@ -371,7 +476,8 @@ object Store {
                 root.put("categories", kept)
             }
         }
-        saveAccounts(ctx, root, list)
+        saveAccounts(ctx, root, list, critical = true)
+        removeFromWarm(ctx, slot)
     }
 
     fun lastSlot(ctx: Context): Int = readRoot(ctx).optInt("lastSlot", 1)
@@ -450,7 +556,10 @@ object Store {
     @Synchronized fun setClosed(ctx: Context, slot: Int, closed: Boolean) {
         val root = readRoot(ctx); val list = accounts(ctx)
         list.firstOrNull { it.slot == slot }?.closed = closed
-        saveAccounts(ctx, root, list)
+        // Critical: the release broadcast / process kill that follows a
+        // close must never race an unpersisted closed flag.
+        saveAccounts(ctx, root, list, critical = true)
+        if (closed) removeFromWarm(ctx, slot)
     }
     // Settings flags
     fun flag(ctx: Context, key: String, def: Boolean = false): Boolean = readRoot(ctx).optBoolean(key, def)
@@ -671,6 +780,7 @@ object Store {
         out.put("accounts", r.optJSONArray("accounts") ?: JSONArray())
         out.put("categories", r.optJSONArray("categories") ?: JSONArray())
         ensureLibrary(ctx)
+        out.put("memoryMode", memoryMode(ctx))
         for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent","libFolders","libItems","libFoldersV1"))
             if (r.has(k)) out.put(k, r.get(k))
         return out.toString(2)
@@ -720,6 +830,142 @@ object Store {
             true
         } catch (e: Exception) { false }
     }
+
+    // ---- Performance: memory mode + live WebView budget (v3.3.0) ----
+    // Kept in a tiny separate perf.json (additive; accounts.json schema
+    // and migration untouched) so budget state can be written
+    // synchronously before a broadcast without serializing the Library.
+    // Budget: Low = active only, Balanced (default) = active + 1 warm,
+    // Performance = active + 2 warm. Closed spaces always release.
+    // Releasing NEVER clears cookies, storage, login, slot or generation.
+    private fun perfFile(ctx: Context) = File(ctx.filesDir, "perf.json")
+    private var perfCache: JSONObject? = null
+    private var perfStamp: String = ""
+
+    @Synchronized
+    private fun readPerf(ctx: Context): JSONObject {
+        val f = perfFile(ctx)
+        if (!f.exists()) return perfCache ?: JSONObject().also { perfCache = it }
+        val stamp = "${f.lastModified()}:${f.length()}"
+        perfCache?.let { if (stamp == perfStamp) return it }
+        val parsed = try { JSONObject(f.readText()) } catch (e: Exception) { JSONObject() }
+        perfCache = parsed; perfStamp = stamp
+        return parsed
+    }
+
+    @Synchronized
+    private fun writePerf(ctx: Context, perf: JSONObject) {
+        perfCache = perf
+        try {
+            val tmp = File(ctx.filesDir, "perf.json.tmp." + android.os.Process.myPid())
+            tmp.writeText(perf.toString())
+            if (!tmp.renameTo(perfFile(ctx))) {
+                perfFile(ctx).writeText(perf.toString()); tmp.delete()
+            }
+            val f = perfFile(ctx)
+            perfStamp = "${f.lastModified()}:${f.length()}"
+        } catch (e: Exception) {}
+    }
+
+    fun memoryMode(ctx: Context): String =
+        readPerf(ctx).optString("memoryMode", "Balanced")
+            .takeIf { it in listOf("Low", "Balanced", "Performance") } ?: "Balanced"
+
+    /** Warm (non-active) spaces allowed to stay alive. */
+    fun warmBudget(ctx: Context): Int = when (memoryMode(ctx)) {
+        "Low" -> 0; "Performance" -> 2; else -> 1
+    }
+
+    @Synchronized
+    fun setMemoryMode(ctx: Context, mode: String, foregroundSlot: Int? = null) {
+        val perf = readPerf(ctx)
+        perf.put("memoryMode",
+            if (mode in listOf("Low", "Balanced", "Performance")) mode else "Balanced")
+        writePerf(ctx, perf)
+        enforceWarmBudget(ctx, foregroundSlot)
+    }
+
+    fun warmOrder(ctx: Context): List<Int> {
+        val arr = readPerf(ctx).optJSONArray("warmOrder") ?: return emptyList()
+        return (0 until arr.length()).map { arr.optInt(it) }
+            .filter { it in 1..PHYSICAL_SLOTS }.distinct()
+    }
+
+    @Synchronized
+    fun removeFromWarm(ctx: Context, slot: Int) {
+        val perf = readPerf(ctx)
+        val kept = warmOrder(ctx).filter { it != slot }
+        perf.put("warmOrder", JSONArray(kept))
+        writePerf(ctx, perf)
+    }
+
+    /** Exact kept set written by the last enforceWarmBudget call.
+     *  QA fix: isKeptWarm must use this exact set — the old
+     *  "index 0..warmBudget" check kept the foreground slot alive at
+     *  Home in Balanced and defeated Low-mode enforcement entirely. */
+    fun keptSlots(ctx: Context): List<Int>? {
+        val arr = readPerf(ctx).optJSONArray("keptSlots") ?: return null
+        return (0 until arr.length()).map { arr.optInt(it) }
+            .filter { it in 1..PHYSICAL_SLOTS }.distinct()
+    }
+
+    /** True if [slot] is inside the exact kept set from the last
+     *  enforcement (at Home Balanced keeps 1, Low keeps none). Falls
+     *  back to warmOrder position only before the first enforcement
+     *  of this version has written keptSlots. */
+    fun isKeptWarm(ctx: Context, slot: Int): Boolean {
+        val acc = account(ctx, slot) ?: return false
+        if (acc.closed) return false
+        keptSlots(ctx)?.let { return slot in it }
+        val idx = warmOrder(ctx).indexOf(slot)
+        return idx in 0..warmBudget(ctx)
+    }
+
+    /**
+     * Enforce the live WebView budget. [foregroundSlot] is the space now
+     * in front (null = Home, where only warm spaces may stay). Moves the
+     * foreground space to the front of warmOrder, trims to budget, and
+     * broadcasts ACTION_RELEASE_PROFILE for every excess or closed slot.
+     * Receivers re-check resumed/kept state after a delay, so a space
+     * being opened can never be killed by a stale enforcement.
+     * Returns the slots told to release.
+     */
+    @Synchronized
+    fun enforceWarmBudget(ctx: Context, foregroundSlot: Int?,
+                          budgetOverride: Int? = null): List<Int> {
+        val budget = budgetOverride ?: warmBudget(ctx)
+        val accs = accounts(ctx)
+        val open = accs.filter { !it.closed }.map { it.slot }.toSet()
+        var order = warmOrder(ctx).filter { it in open }
+        if (foregroundSlot != null && foregroundSlot in open)
+            order = listOf(foregroundSlot) + order.filter { it != foregroundSlot }
+        val keptCount = if (foregroundSlot != null) 1 + budget else budget
+        val kept = order.take(keptCount)
+        val closedSlots = accs.filter { it.closed }.map { it.slot }
+        // QA fix: broadcast release for ALL non-kept open slots, not
+        // only those present in warmOrder — a live profile missing from
+        // warmOrder (missing/corrupt perf.json) must not escape budget.
+        val release = ((open - kept.toSet()) + closedSlots)
+            .distinct().filter { it != foregroundSlot }
+        val perf = readPerf(ctx)
+        perf.put("warmOrder", JSONArray(kept))
+        perf.put("keptSlots", JSONArray(kept))
+        val token = perf.optLong("warmToken", 0) + 1
+        perf.put("warmToken", token)
+        writePerf(ctx, perf)
+        if (release.isNotEmpty()) {
+            try {
+                ctx.sendBroadcast(Intent(ACTION_RELEASE_PROFILE).apply {
+                    setPackage(ctx.packageName)
+                    putExtra("slots", release.toIntArray())
+                    putExtra("token", token)
+                    putExtra("foreground", foregroundSlot ?: -1)
+                })
+            } catch (e: Exception) {}
+        }
+        return release
+    }
+
     fun welcomeSeen(ctx: Context): Boolean = readRoot(ctx).optBoolean("welcomeSeen", false)
 
     @Synchronized

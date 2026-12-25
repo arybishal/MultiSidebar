@@ -22,6 +22,14 @@ import android.widget.Toast
 
 fun openProfile(ctx: Context, slot: Int) {
     Store.setLastSlot(ctx, slot); Store.touch(ctx, slot)
+    // Persist reopen (closed=false) before the profile process reads
+    // state, so a warm process never sees itself as still closed.
+    Store.flushWrites(ctx)
+    // Live WebView budget (v3.3.0): this space becomes active; excess
+    // warm/closed profile processes are told to release (login kept).
+    // Receivers re-check after a delay, so the space being opened and
+    // the still-foreground previous space are never killed by mistake.
+    try { Store.enforceWarmBudget(ctx, slot) } catch (e: Exception) {}
     val cls = Class.forName("com.arybishal.multisidebar.ProfileActivity$slot")
     // One app, one Recents card (v2.2.2): no NEW_TASK and no separate
     // taskAffinity, so every account browser opens inside the single
@@ -223,9 +231,15 @@ fun showOverview(
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(ctx, 12) }
+        val debounce = android.os.Handler(android.os.Looper.getMainLooper())
+        var searchGen = 0
         addTextChangedListener(object : android.text.TextWatcher {
             override fun afterTextChanged(e: android.text.Editable?) {
-                render(e?.toString()?.trim() ?: "") }
+                val q = e?.toString()?.trim() ?: ""
+                val gen = ++searchGen
+                debounce.postDelayed({
+                    if (gen == searchGen) render(q) // stale search cancelled
+                }, 120) }
             override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
             override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
         })
@@ -289,7 +303,7 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
                 android.view.MotionEvent.ACTION_UP,
                 android.view.MotionEvent.ACTION_CANCEL -> {
                     if (root.translationY > dp(ctx, 90)) dialog.dismiss()
-                    else root.animate().translationY(0f).setDuration(200).start()
+                    else root.animate().translationY(0f).setDuration(animMs(ctx, 220)).start()
                     true
                 }
                 else -> false
@@ -327,7 +341,8 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
         }
         texts.addView(label(ctx, item.title, 15f, if (item.danger) Color.parseColor("#D64545") else pal(ctx).ink, medium = true))
         if (item.sub.isNotBlank()) texts.addView(label(ctx, item.sub, 12f, pal(ctx).sub)
-            .apply { setPadding(0, dp(ctx, 2), 0, 0) })
+            .apply { setPadding(0, dp(ctx, 2), 0, 0); maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END })
         row.addView(texts)
         if (item.checked != null) {
             if (item.checked) row.addView(iconView(ctx, Icon.CHECK, PURPLE, 20))
@@ -380,7 +395,7 @@ fun showSheet(activity: Activity, title: String, subtitle: String, items: List<S
     }
     applySheetWindow(dialog.window, root)
     root.translationY = dp(ctx, 60).toFloat()
-    root.animate().translationY(0f).setDuration(230).start()
+    root.animate().translationY(0f).setDuration(animMs(ctx, 240)).start()
 }
 
 fun showInfoSheet(activity: Activity, title: String, body: String,
@@ -838,6 +853,9 @@ fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: ()
                         activity.closeSpace(acc)
                     else {
                         Store.setClosed(activity, acc.slot, true)
+                        // Closed spaces release WebView/process, login kept.
+                        Store.enforceWarmBudget(activity,
+                            if (activeSlot > 0) activeSlot else null)
                         Toast.makeText(activity,
                             "${acc.name} closed — login kept",
                             Toast.LENGTH_SHORT).show()
@@ -860,6 +878,7 @@ fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: ()
 }
 
 fun removeAccount(activity: Activity, acc: Account, activeSlot: Int, onChanged: () -> Unit) {
+    Snapshot.delete(activity, acc.slot, acc.gen)
     Store.remove(activity, acc.slot)
     activity.sendBroadcast(Intent(Store.ACTION_CLEAR_PROFILE).apply {
         setPackage(activity.packageName); putExtra("slot", acc.slot)
@@ -867,6 +886,30 @@ fun removeAccount(activity: Activity, acc: Account, activeSlot: Int, onChanged: 
     Toast.makeText(activity, "${acc.name} removed", Toast.LENGTH_SHORT).show()
     if (acc.slot == activeSlot && activity is ProfileActivity) activity.clearAndClose()
     else onChanged()
+}
+
+/** Memory mode picker (v3.3.0): Low / Balanced (default) / Performance. */
+fun memoryModeSheet(activity: Activity, foregroundSlot: Int? = null,
+                    onChanged: () -> Unit = {}) {
+    val current = Store.memoryMode(activity)
+    val modes = listOf(
+        Triple("Low", "Only the open space stays alive. Least memory, " +
+            "spaces reload when reopened (login kept).", Icon.BOLT),
+        Triple("Balanced", "Open space + 1 warm space. Recommended.",
+            Icon.GRID),
+        Triple("Performance", "Open space + 2 warm spaces. Fastest " +
+            "switching, uses more memory.", Icon.STAR))
+    showSheet(activity, "Memory mode",
+        "Closed spaces always free their memory. Logins are never " +
+            "cleared by freeing a space.",
+        modes.map { (mode, sub, icon) ->
+            SheetItem(mode, sub, icon, checked = mode == current) {
+                Store.setMemoryMode(activity, mode, foregroundSlot)
+                Toast.makeText(activity, "Memory mode: $mode",
+                    Toast.LENGTH_SHORT).show()
+                onChanged()
+            }
+        })
 }
 
 fun showSettings(
@@ -879,6 +922,12 @@ fun showSettings(
         SheetItem("App lock: " + if (lockOn) "ON" else "OFF",
             "Phone PIN / fingerprint before opening accounts", Icon.LOCK) {
             toggleAppLock(activity); showSettings(activity, onTextZoom)
+        },
+        SheetItem("Memory mode: ${Store.memoryMode(activity)}",
+            "How many spaces stay warm in memory", Icon.MEMORY) {
+            memoryModeSheet(activity,
+                (activity as? ProfileActivity)?.slot) {
+                showSettings(activity, onTextZoom) }
         },
         SheetItem("Text size", "Current ${Store.textZoom(activity)}%", Icon.TEXT) {
             val labels = listOf("Smaller · 85%", "Default · 100%", "Larger · 115%", "Extra large · 130%")
@@ -898,7 +947,10 @@ fun showSettings(
                 "Sign-in happens only on the official website pages inside " +
                     "each account tab. This app never sees, stores or sends your " +
                     "password, and each account's session is kept in its own " +
-                    "separate storage so accounts never mix.\n\n" +
+                    "separate storage so accounts never mix. No script runs " +
+                    "for browsing or tracking; a download saver runs only " +
+                    "when you tap a download, saving to " +
+                    "Downloads/MultiSidebar.\n\n" +
                     "Tip: check the lock pill at the top (muse.ai / " +
                     "auth.muse.ai) before typing any code.")
         },

@@ -37,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.ImageView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,6 +70,14 @@ class HomeUi(private val act: Activity) {
     // like it auto opened/closed. Animate only on a real screen change.
     private var lastRenderedScreen: String? = null
     private var userNavigated = false
+    // v3.3.0 perf: debounced search with stale-result cancellation.
+    private val searchHandler = Handler(Looper.getMainLooper())
+    private var uniSearchGen = 0
+    private var spaceSearchGen = 0
+    private var libSearchGen = 0
+    private var uniSig = ""
+    private var accountSig = ""
+    private var libRenderLimit = 100
     fun hasUserNavigated() = userNavigated
     fun currentScreen() = screen
 
@@ -154,7 +163,7 @@ class HomeUi(private val act: Activity) {
                                     (vx < 0) == (dx < 0)))
                         val sc = scroll
                         if (commit && sc != null) {
-                            sc.animate().translationX(-dir * w).setDuration(240)
+                            sc.animate().translationX(-dir * w).setDuration(animMs(act, 240))
                                 .setInterpolator(
                                     android.view.animation.DecelerateInterpolator())
                                 .withEndAction {
@@ -163,7 +172,7 @@ class HomeUi(private val act: Activity) {
                                 }.start()
                             animateNavIndicator(target)
                         } else {
-                            sc?.animate()?.translationX(0f)?.setDuration(240)
+                            sc?.animate()?.translationX(0f)?.setDuration(animMs(act, 240))
                                 ?.setInterpolator(
                                     android.view.animation.DecelerateInterpolator())
                                 ?.start()
@@ -190,7 +199,7 @@ class HomeUi(private val act: Activity) {
     private fun animateNavIndicator(targetIdx: Int) {
         val ind = navIndicator ?: return
         if (navItemW <= 0f) return
-        ind.animate().translationX(targetIdx * navItemW).setDuration(240)
+        ind.animate().translationX(targetIdx * navItemW).setDuration(animMs(act, 240))
             .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
 
@@ -267,7 +276,7 @@ class HomeUi(private val act: Activity) {
         if (swipeFromDir != 0) {
             val dir = swipeFromDir; swipeFromDir = 0
             sc.translationX = dir * act.resources.displayMetrics.widthPixels.toFloat()
-            sc.animate().translationX(0f).setDuration(260)
+            sc.animate().translationX(0f).setDuration(animMs(act, 260))
                 .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         } else if (lastRenderedScreen != screen) slideIn(body, act)
         lastRenderedScreen = screen
@@ -293,8 +302,10 @@ class HomeUi(private val act: Activity) {
         val parent = when (screen) {
             "Home" -> null
             "Accounts", "Settings", "Category", "DemoTour" -> "Home"
-            "Library" -> if (libFolderId != null) {
+            "Library" -> if (libTab == "Prompts" && libFolderId != null) {
                 libFolderId = null; renderLibChips(); renderLibrary(); return true
+            } else if (libTab != "All") {
+                libTab = "All"; refresh(); return true
             } else "Home"
             "Themes", "Permissions", "Backup", "Safety", "Sounds", "Automation" -> "Settings"
             else -> "Library"
@@ -334,7 +345,7 @@ class HomeUi(private val act: Activity) {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             background = cardBg(act, 16)
             elevation = dp(act, 1).toFloat()
-            setPadding(dp(act, 14), dp(act, 12), dp(act, 10), dp(act, 12))
+            setPadding(dp(act, 16), dp(act, 16), dp(act, 16), dp(act, 16))
             minimumHeight = dp(act, 64)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -353,7 +364,8 @@ class HomeUi(private val act: Activity) {
         }
         t.addView(txt(title, 15f, p.ink, medium = true))
         if (subtitle.isNotEmpty()) t.addView(txt(subtitle, 12.5f, p.sub)
-            .apply { setPadding(0, dp(act, 2), 0, 0) })
+            .apply { setPadding(0, dp(act, 2), 0, 0); maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END })
         r.addView(t)
         if (click != null) r.addView(iconView(act, Icon.CHEVRON,
             Color.parseColor("#B9B6CC"), 18))
@@ -367,7 +379,7 @@ class HomeUi(private val act: Activity) {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             background = rounded(act, 16, p.card, p.line)
             elevation = dp(act, 1).toFloat()
-            setPadding(dp(act, 14), dp(act, 12), dp(act, 14), dp(act, 12))
+            setPadding(dp(act, 16), dp(act, 16), dp(act, 16), dp(act, 16))
             minimumHeight = dp(act, 64)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -382,7 +394,8 @@ class HomeUi(private val act: Activity) {
         }
         t.addView(txt(title, 15f, p.ink, medium = true))
         if (subtitle.isNotEmpty()) t.addView(txt(subtitle, 12.5f, p.sub)
-            .apply { setPadding(0, dp(act, 2), 0, 0) })
+            .apply { setPadding(0, dp(act, 2), 0, 0); maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END })
         r.addView(t)
         // In-place toggle: no re-render, scroll never jumps.
         r.addView(SwitchView(act, Store.flag(act, key, def)) { on ->
@@ -576,7 +589,13 @@ class HomeUi(private val act: Activity) {
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString() ?: ""
-                    if (q != uniQuery) { uniQuery = q; renderUniResults() }
+                    if (q != uniQuery) {
+                        uniQuery = q
+                        val gen = ++uniSearchGen
+                        searchHandler.postDelayed({
+                            if (gen == uniSearchGen) renderUniResults()
+                        }, 120)
+                    }
                 }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -630,9 +649,16 @@ class HomeUi(private val act: Activity) {
 
     private fun renderUniResults() {
         val box = uniResults ?: return
-        box.removeAllViews()
         val cats = Store.categories(act)
         val accounts = Store.accounts(act)
+        // Skip full rebuild when nothing visible changed.
+        val sig = homeChip + "|" + uniQuery + "|" +
+            cats.joinToString(",") { it.id + it.name } + "|" +
+            accounts.joinToString(",") {
+                "${it.slot}:${it.name}:${it.closed}:${it.lastActive}:${it.catId}" }
+        if (sig == uniSig && box.childCount > 0) return
+        uniSig = sig
+        box.removeAllViews()
         val q = uniQuery.trim()
 
         if (q.isNotBlank()) {
@@ -1138,6 +1164,33 @@ class HomeUi(private val act: Activity) {
         })
         body.addView(head)
 
+        // Media tabs row (Prompts last, existing UI unchanged under it).
+        val tabScroll = HorizontalScrollView(act).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 12) }
+        }
+        val tabRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, dp(act, 16), 0); clipToPadding = false
+        }
+        for (tab in LIB_TABS) {
+            tabRow.addView(libChipView(tab, libTab == tab) {
+                if (libTab != tab) {
+                    libTab = tab; mediaLimit = 60; refresh()
+                }
+            })
+        }
+        tabScroll.addView(tabRow)
+        body.addView(tabScroll)
+
+        if (libTab != "Prompts") {
+            mediaLibrary(body)
+            return
+        }
+
         val searchBox = FrameLayout(act).apply {
             background = rounded(act, 16, p.card, p.line)
             layoutParams = LinearLayout.LayoutParams(
@@ -1158,7 +1211,13 @@ class HomeUi(private val act: Activity) {
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString() ?: ""
-                    if (q != query) { query = q; renderAccountList() }
+                    if (q != query) {
+                        query = q
+                        val gen = ++spaceSearchGen
+                        searchHandler.postDelayed({
+                            if (gen == spaceSearchGen) renderAccountList()
+                        }, 120)
+                    }
                 }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -1237,6 +1296,11 @@ class HomeUi(private val act: Activity) {
 
     private fun renderAccountList() {
         val list = accountListBox ?: return
+        val sig = chip + "|" + query + "|" + Store.lastSlot(act) + "|" +
+            Store.accounts(act).joinToString(",") {
+                "${it.slot}:${it.name}:${it.closed}:${it.pinned}:${it.catId}:${it.lastActive}" }
+        if (sig == accountSig && list.childCount > 0) return
+        accountSig = sig
         list.removeAllViews()
         val shown = Store.accounts(act).filter {
             (chip == "All" || it.catId == chip) &&
@@ -1395,10 +1459,12 @@ class HomeUi(private val act: Activity) {
             "storage and logins never mix between spaces. Honest limit: " +
             "your IP address and device are not hidden — this is " +
             "account separation, not anonymity.")
-        section(Icon.FOLDER, "Library folders",
-            "Library keeps your prompts in folders: Image Prompts, " +
-            "Writing, Marketing and your own custom folders. Search " +
-            "across everything, star favourites, copy a prompt, or use " +
+        section(Icon.FOLDER, "Library: Media + Prompts",
+            "Library opens on Media: everything you download in a space " +
+            "saves to Downloads/MultiSidebar and uploads are copied to " +
+            "Downloads/MultiSidebar/Uploads — both show here and in " +
+            "your file manager. The Prompts tab keeps your prompt " +
+            "folders: search, star favourites, copy a prompt, or use " +
             "it in a space — it copies, then you paste it yourself.")
         section(Icon.GEAR, "Settings",
             "Theme, app lock, background watch, backup export/import " +
@@ -1409,7 +1475,7 @@ class HomeUi(private val act: Activity) {
             "to slide between tabs. The bottom bar pill follows your finger.")
         body.addView(btn("Add your first category", true, Icon.PLUS) {
             go("Accounts") })
-        body.addView(btn("Open Library folders", false, Icon.FOLDER) {
+        body.addView(btn("Open Library (Media + Prompts)", false, Icon.FOLDER) {
             go("Library") })
         body.addView(btn("Open Settings", false, Icon.GEAR) { go("Settings") })
         body.addView(btn("Delete Demo", false, Icon.TRASH) {
@@ -1476,6 +1542,10 @@ class HomeUi(private val act: Activity) {
         body.addView(toggleRow("Fast preload",
             "Warms account browsers when the app opens", "fastPreload", Icon.BOLT) {
             if (Store.flag(act, "fastPreload")) preload() })
+        body.addView(row("Memory mode: ${Store.memoryMode(act)}",
+            "Low: open only · Balanced: +1 warm · Performance: +2 warm",
+            Icon.MEMORY) {
+            memoryModeSheet(act) { refresh() } })
         body.addView(toggleRow("Notifications", "Reminders and watch status",
             "notif", Icon.BELL, true) {
             if (Build.VERSION.SDK_INT >= 33 &&
@@ -1570,6 +1640,17 @@ class HomeUi(private val act: Activity) {
 
     // ---------- Library folders (v3.1.0): Library -> Folder -> Item ----------
     private var libFolderId: String? = null // null=home, all/fav/recent, else folder id
+    // Media-first Library (v3.3.0): All/Downloaded/Uploaded/Videos/
+    // Photos/Files are media; Prompts keeps the existing folders UI.
+    private var libTab = "All"
+    private val LIB_TABS = listOf("All", "Downloaded", "Uploaded",
+        "Videos", "Photos", "Files", "Prompts")
+    private var mediaQuery = ""
+    private var mediaItems: List<Media.Entry> = emptyList()
+    private var mediaLoaded = false
+    private var mediaGen = 0
+    private var mediaLimit = 60
+    private var mediaListBox: LinearLayout? = null
     private var libSort = "Recently updated"
     private var libType = "All types"
     private var libFavOnly = false
@@ -1612,8 +1693,11 @@ class HomeUi(private val act: Activity) {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         ht.addView(txt("Library", 24f, p.ink, bold = true))
+        ht.addView(txt(if (libTab == "Prompts") "Prompts in folders"
+            else "Downloads & uploads from your spaces",
+            12.5f, p.sub).apply { setPadding(0, dp(act, 2), 0, 0) })
         head.addView(ht)
-        head.addView(LinearLayout(act).apply {
+        if (libTab == "Prompts") head.addView(LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             background = gradient(act, 999)
             setPadding(dp(act, 16), dp(act, 10), dp(act, 18), dp(act, 10))
@@ -1625,6 +1709,33 @@ class HomeUi(private val act: Activity) {
             addView(txt(" Prompt", 13.5f, Color.WHITE, bold = true))
         })
         body.addView(head)
+
+        // Media tabs row (Prompts last, existing UI unchanged under it).
+        val tabScroll = HorizontalScrollView(act).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 12) }
+        }
+        val tabRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, dp(act, 16), 0); clipToPadding = false
+        }
+        for (tab in LIB_TABS) {
+            tabRow.addView(libChipView(tab, libTab == tab) {
+                if (libTab != tab) {
+                    libTab = tab; mediaLimit = 60; refresh()
+                }
+            })
+        }
+        tabScroll.addView(tabRow)
+        body.addView(tabScroll)
+
+        if (libTab != "Prompts") {
+            mediaLibrary(body)
+            return
+        }
 
         val searchBox = FrameLayout(act).apply {
             background = rounded(act, 999, p.card, p.line)
@@ -1647,7 +1758,23 @@ class HomeUi(private val act: Activity) {
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString() ?: ""
-                    if (q != libQuery) { libQuery = q; renderLibrary() }
+                    if (q != libQuery) {
+                        libQuery = q; libRenderLimit = 100
+                        val gen = ++libSearchGen
+                        searchHandler.postDelayed({
+                            if (gen != libSearchGen) return@postDelayed
+                            // Filter/sort large Library lists off UI thread;
+                            // stale results are dropped by generation check.
+                            Thread {
+                                val folders = Store.libFolders(act)
+                                val items = Store.libItems(act)
+                                searchHandler.post {
+                                    if (gen == libSearchGen && screen == "Library")
+                                        renderLibrary(folders, items)
+                                }
+                            }.start()
+                        }, 120)
+                    }
                 }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -1676,6 +1803,307 @@ class HomeUi(private val act: Activity) {
         renderLibrary()
     }
 
+
+    // ---------- Media Library (v3.3.0) ----------
+    private fun mediaLibrary(body: LinearLayout) {
+        // Privacy: never render media thumbnails while locked.
+        if (AppLock.needsUnlock(act)) {
+            body.addView(txt(
+                "Library is locked. Unlock to see your media.",
+                14f, p.sub).apply { setPadding(dp(act, 4), dp(act, 24), 0, 0) })
+            return
+        }
+        val searchBox = FrameLayout(act).apply {
+            background = rounded(act, 999, p.card, p.line)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 12) }
+        }
+        searchBox.addView(iconView(act, Icon.SEARCH, p.sub, 20).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                dp(act, 20), dp(act, 20),
+                Gravity.CENTER_VERTICAL or Gravity.START)
+                .apply { leftMargin = dp(act, 14) }
+        })
+        searchBox.addView(EditText(act).apply {
+            hint = "Search media by filename..."; setText(mediaQuery)
+            setTextColor(p.ink); setHintTextColor(p.sub); textSize = 14.5f
+            background = null; maxLines = 1
+            setPadding(dp(act, 44), dp(act, 13), dp(act, 14), dp(act, 13))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    val q = s?.toString() ?: ""
+                    if (q != mediaQuery) {
+                        mediaQuery = q; mediaLimit = 60
+                        val gen = ++mediaGen
+                        searchHandler.postDelayed({
+                            if (gen == mediaGen && screen == "Library")
+                                renderMedia()
+                        }, 120)
+                    }
+                }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        })
+        body.addView(searchBox)
+        val list = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        mediaListBox = list
+        body.addView(list)
+        renderMedia()
+        loadMedia()
+    }
+
+    /** Async MediaStore/folder query off UI thread; refresh on open. */
+    private fun loadMedia() {
+        val gen = ++mediaGen
+        Thread {
+            val items = try { Media.query(act) } catch (e: Exception) { emptyList() }
+            searchHandler.post {
+                if (screen == "Library" && libTab != "Prompts") {
+                    mediaItems = items; mediaLoaded = true
+                    renderMedia()
+                }
+            }
+        }.start()
+    }
+
+    private fun filteredMedia(): List<Media.Entry> {
+        val q = mediaQuery.trim()
+        return mediaItems.filter { e ->
+            when (libTab) {
+                "Downloaded" -> e.kind == "downloaded"
+                "Uploaded" -> e.kind == "uploaded"
+                "Videos" -> e.isVideo
+                "Photos" -> e.isImage
+                "Files" -> !e.isVideo && !e.isImage
+                else -> true
+            }
+        }.filter { e -> q.isBlank() || e.name.contains(q, true) ||
+            (e.sourceSpace?.contains(q, true) == true) }
+    }
+
+    private fun renderMedia() {
+        val list = mediaListBox ?: return
+        list.removeAllViews()
+        if (!mediaLoaded) {
+            list.addView(txt("Loading media...", 13.5f, p.sub)
+                .apply { setPadding(dp(act, 4), dp(act, 20), 0, 0) })
+            return
+        }
+        val items = filteredMedia()
+        if (items.isEmpty()) {
+            val msg = when {
+                mediaQuery.isNotBlank() ->
+                    "No media matches \"${mediaQuery.trim()}\"."
+                libTab == "Downloaded" ->
+                    "No downloads yet — media you download in a space " +
+                        "will appear here (Downloads/MultiSidebar)."
+                libTab == "Uploaded" ->
+                    "No uploads yet — files you upload in a space will " +
+                        "appear here (Downloads/MultiSidebar/Uploads)."
+                libTab == "Videos" -> "No videos yet — downloaded or " +
+                    "uploaded videos will appear here."
+                libTab == "Photos" -> "No photos yet — downloaded or " +
+                    "uploaded photos will appear here."
+                libTab == "Files" -> "No files yet — downloaded or " +
+                    "uploaded documents will appear here."
+                else -> "No media yet — downloads and uploads from your " +
+                    "spaces will appear here."
+            }
+            list.addView(txt(msg, 13.5f, p.sub).apply {
+                setPadding(dp(act, 4), dp(act, 20), dp(act, 4), 0)
+            })
+            return
+        }
+        // 3-column grid, capped rendering (Show more) like Prompts.
+        val shown = items.take(mediaLimit)
+        var i = 0
+        while (i < shown.size) {
+            val row = LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            for (j in 0 until 3) {
+                if (i + j < shown.size) row.addView(mediaCard(shown[i + j]))
+                else row.addView(View(act).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, 1, 1f).apply { setMargins(dp(act, 4), 0, dp(act, 4), 0) }
+                })
+            }
+            list.addView(row)
+            i += 3
+        }
+        if (items.size > mediaLimit) {
+            list.addView(txt(
+                "Showing $mediaLimit of ${items.size} — search to narrow down.",
+                12.5f, p.sub).apply { setPadding(dp(act, 4), dp(act, 8), 0, 0) })
+            list.addView(btn("Show more", false, Icon.DOWN) {
+                mediaLimit += 60; renderMedia()
+            })
+        }
+    }
+
+    private fun mediaCard(e: Media.Entry): View {
+        val card = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(act, 16); elevation = dp(act, 1).toFloat()
+            setPadding(dp(act, 6), dp(act, 6), dp(act, 6), dp(act, 8))
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { setMargins(dp(act, 4), dp(act, 4), dp(act, 4), dp(act, 4)) }
+            pressable(this)
+            setOnClickListener { haptic(this); mediaSheet(e) }
+            setOnLongClickListener { haptic(this); mediaSheet(e); true }
+        }
+        val thumbBox = FrameLayout(act).apply {
+            background = rounded(act, 12, p.lav)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 104))
+        }
+        val fallback = iconView(act,
+            when { e.isVideo -> Icon.VIDEO; e.isImage -> Icon.IMAGE
+                   else -> Icon.FILE }, p.sub, 34).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                dp(act, 34), dp(act, 34), Gravity.CENTER)
+        }
+        thumbBox.addView(fallback)
+        val img = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT)
+            visibility = View.GONE
+        }
+        thumbBox.addView(img)
+        val badge = txt("", 11f, Color.WHITE, bold = true).apply {
+            background = rounded(act, 999, Color.parseColor("#B3000000"))
+            setPadding(dp(act, 7), dp(act, 2), dp(act, 7), dp(act, 2))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END)
+                .apply { setMargins(0, 0, dp(act, 6), dp(act, 6)) }
+            visibility = View.GONE
+        }
+        thumbBox.addView(badge)
+        if (e.isImage || e.isVideo) {
+            Media.thumbnail(act, e) { bmp, duration ->
+                if (bmp != null) {
+                    img.setImageBitmap(bmp); img.visibility = View.VISIBLE
+                    fallback.visibility = View.GONE
+                }
+                if (e.isVideo && duration != null && duration > 0) {
+                    badge.text = Media.formatDuration(duration)
+                    badge.visibility = View.VISIBLE
+                }
+            }
+        }
+        card.addView(thumbBox)
+        card.addView(txt(e.name, 12.5f, p.ink, bold = true).apply {
+            maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(act, 2), dp(act, 7), dp(act, 2), 0)
+        })
+        val date = if (e.dateMs > 0)
+            SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(Date(e.dateMs))
+            else ""
+        val meta = listOf(Media.formatSize(e.size), date,
+            e.sourceSpace ?: if (e.kind == "uploaded") "Uploaded" else "Downloaded")
+            .filter { it.isNotBlank() }.joinToString(" · ")
+        card.addView(txt(meta, 11f, p.sub).apply {
+            maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(act, 2), dp(act, 2), dp(act, 2), 0)
+        })
+        return card
+    }
+
+    private fun mediaSheet(e: Media.Entry) {
+        val date = if (e.dateMs > 0)
+            SimpleDateFormat("d MMM yyyy, h:mm a", Locale.ENGLISH)
+                .format(Date(e.dateMs)) else "Unknown"
+        showSheet(act, e.name,
+            "${Media.formatSize(e.size)} · $date" +
+                (e.sourceSpace?.let { " · from $it" } ?: "") +
+                "\n${e.path}",
+            listOf(
+                SheetItem("Open", "Preview with your usual app", Icon.FORWARD) {
+                    try {
+                        act.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(e.uri, e.mime ?: "*/*")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        })
+                    } catch (ex: Exception) {
+                        Toast.makeText(act, "No app can open this file",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                },
+                SheetItem("Share", "Send this file", Icon.SHARE) {
+                    try {
+                        act.startActivity(Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = e.mime ?: "*/*"
+                                putExtra(Intent.EXTRA_STREAM, e.uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }, "Share ${e.name}"))
+                    } catch (ex: Exception) {
+                        Toast.makeText(act, "Share failed",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                },
+                SheetItem("Details",
+                    "Name: ${e.name}\nSize: ${Media.formatSize(e.size)}\n" +
+                        "Date: $date\nPath: ${e.path}\n" +
+                        "Source: ${e.sourceSpace ?: e.kind}" +
+                        (e.mime?.let { "\nType: $it" } ?: ""),
+                    Icon.INFO) {},
+                SheetItem("Delete", "Deletes the file from " +
+                    "Downloads/MultiSidebar", Icon.TRASH, danger = true) {
+                    showSheet(act, "Delete ${e.name}?",
+                        "This deletes the file itself. This cannot be undone.",
+                        listOf(SheetItem("Delete file", e.path, Icon.TRASH,
+                            danger = true) {
+                            Thread {
+                                val result = Media.delete(act, e)
+                                searchHandler.post {
+                                    when (result) {
+                                        is Media.DeleteResult.Deleted -> {
+                                            Toast.makeText(act, "Deleted",
+                                                Toast.LENGTH_SHORT).show()
+                                            loadMedia()
+                                        }
+                                        is Media.DeleteResult.NeedsConsent -> {
+                                            try {
+                                                act.startIntentSenderForResult(
+                                                    result.sender, 7201,
+                                                    null, 0, 0, 0)
+                                                Toast.makeText(act,
+                                                    "Confirm delete, then " +
+                                                        "reopen Library",
+                                                    Toast.LENGTH_LONG).show()
+                                            } catch (ex: Exception) {
+                                                Toast.makeText(act,
+                                                    "Delete failed",
+                                                    Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        is Media.DeleteResult.Failed ->
+                                            Toast.makeText(act,
+                                                "Delete failed: ${result.reason}",
+                                                Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }.start()
+                        }))
+                }
+            ))
+    }
+
     private fun libChipView(label: String, sel: Boolean, click: () -> Unit): View =
         txt(label, 13f, if (sel) Color.WHITE else p.sub, bold = sel).apply {
             gravity = Gravity.CENTER; maxLines = 1
@@ -1695,7 +2123,7 @@ class HomeUi(private val act: Activity) {
         for ((id, label) in listOf(null to "Folders", "all" to "All Items",
                 "fav" to "Favourites", "recent" to "Recent")) {
             chips.addView(libChipView(label, libFolderId == id) {
-                libFolderId = id; renderLibChips(); renderLibrary()
+                libFolderId = id; libRenderLimit = 100; renderLibChips(); renderLibrary()
             })
         }
         chips.addView(libChipView("Sort: $libSort", false) {
@@ -1741,10 +2169,17 @@ class HomeUi(private val act: Activity) {
     private fun addItemRows(list: LinearLayout, items: List<Store.LibItem>,
                             folders: List<Store.LibFolder>) {
         val fname = folders.associate { it.id to it.name }
-        for (item in items.take(200)) list.addView(itemRow(item, fname[item.folderId] ?: "Folder", inFolder = libFolderId != null && libFolderId !in listOf("all", "fav", "recent")))
-        if (items.size > 200) list.addView(txt(
-            "Showing first 200 of ${items.size} — search to narrow down.",
-            12.5f, p.sub).apply { setPadding(dp(act, 4), dp(act, 8), 0, 0) })
+        // Cap rendered rows (v3.3.0): building 1,000s of views in a
+        // ScrollView is the Library lag source; render incrementally.
+        for (item in items.take(libRenderLimit)) list.addView(itemRow(item, fname[item.folderId] ?: "Folder", inFolder = libFolderId != null && libFolderId !in listOf("all", "fav", "recent")))
+        if (items.size > libRenderLimit) {
+            list.addView(txt(
+                "Showing ${libRenderLimit} of ${items.size} — search to narrow down.",
+                12.5f, p.sub).apply { setPadding(dp(act, 4), dp(act, 8), 0, 0) })
+            list.addView(btn("Show more", false, Icon.DOWN) {
+                libRenderLimit += 100; renderLibrary()
+            })
+        }
     }
 
     private fun itemRow(item: Store.LibItem, folderName: String, inFolder: Boolean = false): View {
@@ -1808,7 +2243,7 @@ class HomeUi(private val act: Activity) {
             ).apply { setMargins(dp(act, 4), dp(act, 4), dp(act, 4), dp(act, 4)) }
             pressable(this)
             setOnClickListener {
-                haptic(this); libFolderId = folder.id
+                haptic(this); libFolderId = folder.id; libRenderLimit = 100
                 renderLibChips(); renderLibrary()
             }
             setOnLongClickListener { haptic(this); folderMenu(folder); true }
@@ -1833,11 +2268,12 @@ class HomeUi(private val act: Activity) {
         return c
     }
 
-    private fun renderLibrary() {
+    private fun renderLibrary(preFolders: List<Store.LibFolder>? = null,
+                              preItems: List<Store.LibItem>? = null) {
         val list = libListBox ?: return
         list.removeAllViews()
-        val folders = Store.libFolders(act)
-        val all = Store.libItems(act)
+        val folders = preFolders ?: Store.libFolders(act)
+        val all = preItems ?: Store.libItems(act)
         val items = filteredItems(all, folders)
         val q = libQuery.trim()
         val current = folders.firstOrNull { it.id == libFolderId }
@@ -1950,11 +2386,19 @@ class HomeUi(private val act: Activity) {
                 libSection(list, "Library backup")
                 list.addView(row("Export Library JSON",
                     "Folders, items, tags, favourites — no logins", Icon.DOWNLOAD) {
-                    shareText(Store.exportLibraryJson(act), "MultiSidebar Library backup")
+                    Thread {
+                        val text = Store.exportLibraryJson(act)
+                        act.runOnUiThread {
+                            shareText(text, "MultiSidebar Library backup") }
+                    }.start()
                 })
                 list.addView(row("Export prompts as Markdown",
                     "Readable list grouped by folder", Icon.BOOK) {
-                    shareText(Store.exportLibraryMarkdown(act), "MultiSidebar Library")
+                    Thread {
+                        val text = Store.exportLibraryMarkdown(act)
+                        act.runOnUiThread {
+                            shareText(text, "MultiSidebar Library") }
+                    }.start()
                 })
                 list.addView(row("Import Library JSON",
                     "Merges without overwriting your prompts", Icon.UPLOAD) {
@@ -2790,8 +3234,8 @@ class HomeUi(private val act: Activity) {
             act.requestPermissions(arrayOf(Manifest.permission.CAMERA), 7103)
             refresh() })
         body.addView(row("Files: no permission needed ✓",
-            "Backup import/export and downloads use the system file " +
-                "picker — the app never gets broad storage access",
+            "Downloads save to Downloads/MultiSidebar; backup uses " +
+                "the system file picker — no broad storage access",
             Icon.BOOK) { })
         body.addView(row(
             "Install updates: ${status(act.packageManager.canRequestPackageInstalls())}",
@@ -2877,11 +3321,17 @@ class HomeUi(private val act: Activity) {
             }, MainActivity.REQ_EXPORT)
         })
         body.addView(btn("Share backup", false, Icon.SHARE) {
-            act.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"
-                putExtra(Intent.EXTRA_TEXT, Store.exportJson(act))
-                putExtra(Intent.EXTRA_SUBJECT, "Multi Sidebar backup")
-            }, "Share backup"))
+            Thread {
+                val text = Store.exportJson(act)
+                act.runOnUiThread {
+                    act.startActivity(Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            putExtra(Intent.EXTRA_SUBJECT, "Multi Sidebar backup")
+                        }, "Share backup"))
+                }
+            }.start()
         })
         body.addView(btn("Import backup file", false, Icon.UPLOAD) {
             act.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
