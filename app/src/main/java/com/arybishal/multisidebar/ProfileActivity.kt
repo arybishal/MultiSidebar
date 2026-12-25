@@ -59,6 +59,14 @@ import java.io.File
 abstract class ProfileActivity : Activity() {
     abstract val slot: Int
 
+    private fun category(): Category {
+        val acc = Store.account(this, slot)
+        return if (acc != null) Store.categoryFor(this, acc)
+               else Store.defaultCategory()
+    }
+    private fun isMuse(): Boolean = category().id == "muse"
+    private fun homeUrl(): String = category().url
+
     private lateinit var webView: WebView
     private lateinit var drawerBox: FrameLayout
     private lateinit var scrim: View
@@ -74,6 +82,15 @@ abstract class ProfileActivity : Activity() {
     private lateinit var findInput: EditText
     private lateinit var findCount: TextView
     private var loading = false
+    private lateinit var domainText: TextView
+
+    private fun updateDomainBar(url: String?) {
+        if (!::domainText.isInitialized) return
+        val acc = Store.account(this, slot)
+        val cat = category()
+        val host = url?.let { Uri.parse(it).host } ?: UrlPolicy.hostOf(cat.url) ?: ""
+        domainText.text = "${cat.name} \u00b7 ${acc?.name ?: "Space"}  \u00b7  $host \u2713"
+    }
     private var drawerOpen = false
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -101,7 +118,7 @@ abstract class ProfileActivity : Activity() {
         if (savedInstanceState == null) {
             // Return to this tab's last muse.ai page; the saved login in
             // this profile's own storage makes it open already signed in.
-            webView.loadUrl(Store.lastUrl(this, slot) ?: Store.HOME_URL)
+            webView.loadUrl(Store.lastUrl(this, slot) ?: homeUrl())
         } else {
             webView.restoreState(savedInstanceState)
         }
@@ -138,8 +155,8 @@ abstract class ProfileActivity : Activity() {
                     Gravity.CENTER)
             })
         }
-        val homeBtn = iconButton(this, Icon.HOME, "Home", p.ink, sizeDp = 34) {
-            webView.loadUrl(Store.HOME_URL) }
+        val homeBtn = iconButton(this, Icon.HOME, "Category home", p.ink, sizeDp = 34) {
+            webView.loadUrl(homeUrl()) }
         overviewBtn = iconButton(this, Icon.GRID, "All account browsers", p.ink, sizeDp = 34) {
             showOverview(this, slot,
                 onPick = { acc -> if (acc.slot != slot) openProfile(this, acc.slot) },
@@ -178,6 +195,29 @@ abstract class ProfileActivity : Activity() {
         })
         topBar.addView(overviewBtn); topBar.addView(menuBtn)
         content.addView(topBar)
+        // Verified domain bar: the real host is always visible before login.
+        val domainBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(this@ProfileActivity, 12,
+                Color.parseColor("#202A2E"))
+            setPadding(dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 7),
+                dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(this@ProfileActivity, 10), 0,
+                dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 6)) }
+        }
+        domainText = label(this, "", 12.5f, Color.WHITE, medium = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        domainBar.addView(iconView(this, Icon.LOCK, Color.WHITE, 14))
+        domainBar.addView(domainText.apply {
+            setPadding(dp(this@ProfileActivity, 6), 0, 0, 0) })
+        content.addView(domainBar)
+        updateDomainBar(null)
 
         // Find-in-page bar (hidden until used).
         findBar = LinearLayout(this).apply {
@@ -376,7 +416,8 @@ abstract class ProfileActivity : Activity() {
 
     private fun showMenu() {
         showSheet(this, Store.account(this, slot)?.name ?: "Account",
-            "This tab's browser · " + (webView.url?.let { Uri.parse(it).host } ?: "muse.ai") +
+            "This space's browser · " + (webView.url?.let { Uri.parse(it).host }
+                ?: UrlPolicy.hostOf(category().url) ?: "") +
                 " · " + (if (Store.lastUrl(this, slot) != null) "Session saved" else "Not signed in yet") +
                 " · Keep-Alive " + (if (Store.flag(this, "bgWatch")) "ON" else "OFF"),
             listOf(
@@ -385,17 +426,17 @@ abstract class ProfileActivity : Activity() {
                         onPick = { acc -> if (acc.slot != slot) openProfile(this, acc.slot) },
                         onChanged = { refreshTabs() })
                 },
-                SheetItem("Home (muse.ai)", icon = Icon.HOME) { webView.loadUrl(Store.HOME_URL) },
+                SheetItem("Home (${UrlPolicy.hostOf(category().url) ?: category().name})", icon = Icon.HOME) { webView.loadUrl(homeUrl()) },
                 SheetItem("Find in page", icon = Icon.SEARCH) { openFind() },
                 SheetItem("Text size", "Current ${Store.textZoom(this)}%", Icon.TEXT) { showTextSize() },
                 SheetItem("Copy link", icon = Icon.COPY) {
-                    val url = webView.url ?: Store.HOME_URL
+                    val url = webView.url ?: homeUrl()
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("link", url))
                     Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
                 },
                 SheetItem("Share link", icon = Icon.SHARE) {
-                    val url = webView.url ?: Store.HOME_URL
+                    val url = webView.url ?: homeUrl()
                     try {
                         startActivity(Intent.createChooser(
                             Intent(Intent.ACTION_SEND).apply {
@@ -405,8 +446,12 @@ abstract class ProfileActivity : Activity() {
                         Toast.makeText(this, "No app to share with", Toast.LENGTH_SHORT).show()
                     }
                 },
-                SheetItem("Usage & subscription", "Opens muse.ai subscriptions in this tab", Icon.STAR) {
-                    webView.loadUrl("https://muse.ai/subscriptions")
+                SheetItem("Usage & subscription",
+                    if (isMuse()) "Opens muse.ai subscriptions in this space"
+                    else "Only for Muse spaces", Icon.STAR) {
+                    if (isMuse()) webView.loadUrl("https://muse.ai/subscriptions")
+                    else Toast.makeText(this, "This is a ${category().name} space",
+                        Toast.LENGTH_SHORT).show()
                 },
                 SheetItem("Settings · App lock", "Text size, app lock, updates", Icon.GEAR) {
                     showSettings(this,
@@ -419,7 +464,7 @@ abstract class ProfileActivity : Activity() {
                         }
                     }
                 },
-                SheetItem("How tabs work", "Each tab = a different Muse account", Icon.PEOPLE) {
+                SheetItem("How spaces work", "Each space = its own isolated login", Icon.PEOPLE) {
                     showWelcome(this)
                 },
                 SheetItem("Check for updates", icon = Icon.DOWNLOAD) { Updater.check(this, manual = true) },
@@ -434,7 +479,7 @@ abstract class ProfileActivity : Activity() {
     private fun showTextSize() {
         val labels = listOf("Smaller · 85%", "Default · 100%", "Larger · 115%", "Extra large · 130%")
         val zooms = listOf(85, 100, 115, 130)
-        showSheet(this, "Text size", "Applies to muse.ai pages",
+        showSheet(this, "Text size", "Applies to pages in this space",
             labels.mapIndexed { i, l ->
                 SheetItem(l, icon = Icon.TEXT, checked = zooms[i] == Store.textZoom(this)) {
                     Store.setTextZoom(this, zooms[i])
@@ -499,17 +544,20 @@ abstract class ProfileActivity : Activity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri = request.url
             val scheme = uri.scheme?.lowercase()
+            val cat = category()
+            val domain = UrlPolicy.domainOf(cat.url)
             if (scheme == "http") { // https only: upgrade, then re-check policy
                 val upgraded = uri.buildUpon().scheme("https").build().toString()
-                return if (UrlPolicy.classify(upgraded, view.url) == UrlPolicy.EXTERNAL) {
+                return if (UrlPolicy.decide(upgraded, view.url, domain, cat.policy)
+                        == UrlPolicy.ASK_EXTERNAL) {
                     offerExternal(upgraded); true
                 } else {
                     view.loadUrl(upgraded); true
                 }
             }
-            return when (UrlPolicy.classify(uri.toString(), view.url)) {
-                UrlPolicy.ALLOW_MUSE, UrlPolicy.ALLOW_AUTH -> false
-                UrlPolicy.BLOCK -> true
+            return when (UrlPolicy.decide(uri.toString(), view.url, domain, cat.policy)) {
+                UrlPolicy.ALLOW -> false
+                UrlPolicy.BLOCK_NAV -> true
                 else -> { // EXTERNAL
                     when (scheme) {
                         "tel", "mailto", "sms", "smsto", "geo", "market" -> {
@@ -530,21 +578,35 @@ abstract class ProfileActivity : Activity() {
 
         private fun offerExternal(url: String) {
             val host = UrlPolicy.hostOf(url) ?: url
-            showSheet(this@ProfileActivity, "Open outside the app?",
-                "Only muse.ai opens inside Multi Sidebar. Open $host in your " +
-                    "normal browser?",
-                listOf(SheetItem("Open in browser", host, Icon.GLOBE) {
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    } catch (e: Exception) {
-                        Toast.makeText(this@ProfileActivity,
-                            "No browser found", Toast.LENGTH_SHORT).show()
-                    }
-                }, SheetItem("Stay here", "Keep this tab on muse.ai", Icon.SHIELD) {}))
+            val cat = category()
+            showSheet(this@ProfileActivity, "Leave ${cat.name}?",
+                "$host is outside this category (${UrlPolicy.hostOf(cat.url)}). " +
+                    "Navigation policy: ${cat.policy}.",
+                listOf(
+                    SheetItem("Open in this space", host, Icon.GLOBE) {
+                        webView.loadUrl(url)
+                    },
+                    SheetItem("Open in system browser", host, Icon.SHARE) {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (e: Exception) {
+                            Toast.makeText(this@ProfileActivity,
+                                "No browser found", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    SheetItem("Copy link", url, Icon.COPY) {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+                                as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("link", url))
+                        Toast.makeText(this@ProfileActivity, "Link copied",
+                            Toast.LENGTH_SHORT).show()
+                    },
+                    SheetItem("Cancel", "Stay in ${cat.name}", Icon.SHIELD) {}))
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
             if (view === webView) {
+                updateDomainBar(url)
                 loading = true
                 progress.visibility = View.VISIBLE
                 updateNavButtons()
@@ -556,7 +618,8 @@ abstract class ProfileActivity : Activity() {
             if (view === webView) {
                 loading = false
                 progress.visibility = View.GONE
-                // Remember this tab's page (muse.ai only) for next open.
+                updateDomainBar(url)
+                // Remember this space's page for next open.
                 Store.setLastUrl(this@ProfileActivity, slot, url)
                 updateNavButtons()
             }
@@ -832,7 +895,7 @@ abstract class ProfileActivity : Activity() {
                 WebStorage.getInstance().deleteAllData()
                 CookieManager.getInstance().removeAllCookies {
                     CookieManager.getInstance().flush()
-                    runOnUiThread { webView.loadUrl(Store.HOME_URL) }
+                    runOnUiThread { webView.loadUrl(homeUrl()) }
                 }
                 Store.clearLastUrl(this, slot)
                 Toast.makeText(this, "Cleared \u2014 sign in again when ready", Toast.LENGTH_SHORT).show()

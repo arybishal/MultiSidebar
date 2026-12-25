@@ -103,6 +103,7 @@ class HomeUi(private val act: Activity) {
         sc.clipToPadding = false
         when (screen) {
             "Home" -> home(body); "Accounts" -> accounts(body)
+            "Category" -> categoryScreen(body)
             "Settings" -> settings(body); "Library" -> library(body)
             "Prompts" -> prompts(body); "Quick" -> quick(body)
             "Reminders" -> reminders(body); "Focus" -> focus(body)
@@ -138,7 +139,7 @@ class HomeUi(private val act: Activity) {
     fun handleBack(): Boolean {
         val parent = when (screen) {
             "Home" -> null
-            "Accounts", "Settings", "Library" -> "Home"
+            "Accounts", "Settings", "Library", "Category" -> "Home"
             "Themes", "Permissions", "Backup", "Safety", "Sounds", "Automation" -> "Settings"
             else -> "Library"
         }
@@ -265,9 +266,9 @@ class HomeUi(private val act: Activity) {
             setPadding(dp(act, 12), 0, 0, 0)
         }
         t.addView(txt("Multi Sidebar", 20f, p.ink, bold = true))
-        t.addView(txt("All your Muse accounts, one place", 12.5f, p.sub))
+        t.addView(txt("Every account. Its own space.", 12.5f, p.sub))
         head.addView(t)
-        head.addView(badge(act, "v2.2 PREMIUM", "gradient"))
+        head.addView(badge(act, "v3.0 UNIVERSAL", "gradient"))
         body.addView(head)
     }
 
@@ -286,129 +287,523 @@ class HomeUi(private val act: Activity) {
             .apply { setPadding(dp(act, 2), dp(act, 4), 0, dp(act, 10)) })
     }
 
-    // ---------- Home (Option 6) ----------
+    // ---------- Universal Home (v3.0.0) ----------
+    private val TEAL = Color.parseColor("#0E7C86")
+    private val INK2C = Color.parseColor("#202A2E")
+    private val MUTEDC = Color.parseColor("#69787D")
+    private val BORDERC = Color.parseColor("#E9EFF1")
+    private var currentCatId: String = "muse"
+    private var uniQuery = ""
+    private var uniResults: LinearLayout? = null
+
+    private fun initialTile(text: String, color: Int, size: Int = 46,
+                            radius: Int = 14): View =
+        FrameLayout(act).apply {
+            background = rounded(act, radius, color)
+            layoutParams = LinearLayout.LayoutParams(dp(act, size), dp(act, size))
+            addView(txt(text.trim().firstOrNull()?.uppercase() ?: "?",
+                (size * 0.42f), Color.WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            })
+        }
+
+    private fun tealButton(text: String, click: () -> Unit): View =
+        LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            background = rounded(act, 16, TEAL)
+            minimumHeight = dp(act, 50)
+            setPadding(dp(act, 16), dp(act, 13), dp(act, 16), dp(act, 13))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 10), 0, dp(act, 6)) }
+            pressable(this)
+            setOnClickListener { haptic(this); click() }
+            addView(txt(text, 14f, Color.WHITE, bold = true))
+        }
+
+    private fun infoBanner(text: String): View =
+        LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(act, 14, Color.parseColor("#E2F2F3"))
+            setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 8), 0, 0) }
+            addView(iconView(act, Icon.INFO, TEAL, 18))
+            addView(txt(text, 12f, MUTEDC).apply {
+                setPadding(dp(act, 10), 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+        }
+
+    private fun uniCard(click: (() -> Unit)? = null): LinearLayout =
+        LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = rounded(act, 18, Color.WHITE, BORDERC)
+            elevation = dp(act, 1).toFloat()
+            minimumHeight = dp(act, 76)
+            setPadding(dp(act, 14), dp(act, 12), dp(act, 12), dp(act, 12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 5), 0, dp(act, 5)) }
+            if (click != null) {
+                pressable(this)
+                setOnClickListener { haptic(this); click() }
+            }
+        }
+
     private fun home(body: LinearLayout) {
         rowIndex = 0
-        header(body)
-        val accounts = Store.accounts(act)
-        val conn = accounts.count { connected(it) }
-        val current = accounts.firstOrNull { it.slot == Store.lastSlot(act) }
-            ?: accounts.firstOrNull()
+        body.addView(txt("MultiSidebar", 21f, INK2C, bold = true)
+            .apply { setPadding(dp(act, 2), dp(act, 6), 0, 0) })
+        body.addView(txt("Every account. Its own space.", 13f, MUTEDC)
+            .apply { setPadding(dp(act, 2), dp(act, 3), 0, dp(act, 12)) })
 
-        // Hero / Muse AI browser at top.
-        val hero = card(22)
-        val heroTop = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        // Search categories or spaces (live, in place).
+        val searchBox = FrameLayout(act).apply {
+            background = rounded(act, 999, Color.WHITE, BORDERC)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        searchBox.addView(iconView(act, Icon.SEARCH, MUTEDC, 18).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                dp(act, 18), dp(act, 18), Gravity.CENTER_VERTICAL or Gravity.START)
+                .apply { leftMargin = dp(act, 16) }
+        })
+        searchBox.addView(EditText(act).apply {
+            hint = "Search categories or spaces..."; setText(uniQuery)
+            setTextColor(INK2C); setHintTextColor(MUTEDC); textSize = 14f
+            background = null; maxLines = 1
+            setPadding(dp(act, 44), dp(act, 13), dp(act, 14), dp(act, 13))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    val q = s?.toString() ?: ""
+                    if (q != uniQuery) { uniQuery = q; renderUniResults() }
+                }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        })
+        body.addView(searchBox)
+
+        val results = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        uniResults = results
+        body.addView(results)
+        renderUniResults()
+    }
+
+    private fun renderUniResults() {
+        val box = uniResults ?: return
+        box.removeAllViews()
+        val cats = Store.categories(act)
+        val accounts = Store.accounts(act)
+        val q = uniQuery.trim()
+
+        if (q.isNotBlank()) {
+            box.addView(txt("Results", 14f, INK2C, bold = true)
+                .apply { setPadding(dp(act, 2), dp(act, 16), 0, dp(act, 6)) })
+            var found = false
+            for (cat in cats.filter { it.name.contains(q, true) ||
+                    (UrlPolicy.hostOf(it.url) ?: "").contains(q, true) }) {
+                found = true; box.addView(categoryCard(cat))
+            }
+            for (acc in accounts.filter { it.name.contains(q, true) }) {
+                found = true; box.addView(spaceCard(acc))
+            }
+            if (!found) box.addView(txt("Nothing matches \"$q\".", 13f, MUTEDC)
+                .apply { setPadding(dp(act, 2), dp(act, 8), 0, 0) })
+            return
+        }
+
+        // Recently used spaces.
+        val recent = accounts.filter { it.lastActive > 0 }
+            .sortedByDescending { it.lastActive }.take(3)
+        if (recent.isNotEmpty()) {
+            box.addView(txt("Recently used", 14f, INK2C, bold = true)
+                .apply { setPadding(dp(act, 2), dp(act, 16), 0, dp(act, 8)) })
+            val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
+            for (acc in recent) {
+                val cat = Store.categoryFor(act, acc)
+                val tile = LinearLayout(act).apply {
+                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                    background = rounded(act, 18, Color.WHITE, BORDERC)
+                    setPadding(dp(act, 8), dp(act, 14), dp(act, 8), dp(act, 12))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    ).apply { setMargins(dp(act, 4), 0, dp(act, 4), 0) }
+                    pressable(this)
+                    setOnClickListener { haptic(this); openProfile(act, acc.slot) }
+                }
+                tile.addView(initialTile(cat.name, cat.color, 46))
+                tile.addView(txt(cat.name, 12.5f, INK2C, medium = true).apply {
+                    gravity = Gravity.CENTER; maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(0, dp(act, 8), 0, 0)
+                })
+                tile.addView(txt(acc.name, 11.5f, MUTEDC).apply {
+                    gravity = Gravity.CENTER; maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                row.addView(tile)
+            }
+            box.addView(row)
+        }
+
+        box.addView(txt("Categories", 14f, INK2C, bold = true)
+            .apply { setPadding(dp(act, 2), dp(act, 18), 0, dp(act, 6)) })
+        for (cat in cats) box.addView(categoryCard(cat))
+        box.addView(tealButton("+  ADD CATEGORY") { categoryDialog(null) })
+        box.addView(infoBanner(
+            "${accounts.size} of ${Store.MAX_ACCOUNTS} spaces used. Each space is " +
+                "an isolated browser profile, so spaces are capped at " +
+                "${Store.MAX_ACCOUNTS} on this device. Categories are unlimited. " +
+                "Profile isolation only - your IP address and device are not hidden."))
+    }
+
+    private fun categoryCard(cat: Category): View {
+        val n = Store.spacesIn(act, cat.id).size
+        val c = uniCard { currentCatId = cat.id; go("Category") }
+        c.addView(initialTile(cat.name, cat.color, 46))
+        val t = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(dp(act, 12), 0, dp(act, 4), 0)
+        }
+        t.addView(txt(cat.name, 15f, INK2C, medium = true).apply { maxLines = 1 })
+        t.addView(txt("${UrlPolicy.hostOf(cat.url) ?: cat.url} · $n " +
+            if (n == 1) "space" else "spaces", 12.5f, MUTEDC)
+            .apply { setPadding(0, dp(act, 3), 0, 0); maxLines = 1 })
+        c.addView(t)
+        c.addView(iconView(act, Icon.CHEVRON, Color.parseColor("#B9C4C9"), 18))
+        return c
+    }
+
+    private fun spaceCard(acc: Account): View {
+        val cat = Store.categoryFor(act, acc)
+        val c = uniCard { openProfile(act, acc.slot) }
+        c.setOnLongClickListener { accountMenu(act, acc, -1) { refresh() }; true }
+        c.addView(initialTile(acc.name, cat.color, 44, 999))
+        val t = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(dp(act, 12), 0, dp(act, 4), 0)
+        }
+        t.addView(txt(acc.name, 15f, INK2C, medium = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        t.addView(txt(
+            if (acc.lastActive == 0L) "Never opened"
+            else "Opened ${lastActive(acc)}", 12.5f, MUTEDC)
+            .apply { setPadding(0, dp(act, 3), 0, 0); maxLines = 1 })
+        c.addView(t)
+        c.addView(statusDot(act, connected(acc)))
+        c.addView(iconButton(act, Icon.DOTS, "Options for ${acc.name}",
+            MUTEDC, null, 38) { accountMenu(act, acc, -1) { refresh() } })
+        return c
+    }
+
+    // ---------- Category screen ----------
+    private fun categoryScreen(body: LinearLayout) {
+        rowIndex = 0
+        val cat = Store.category(act, currentCatId)
+        val head = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(act, 4), 0, dp(act, 12))
+        }
+        head.addView(iconButton(act, Icon.BACK, "Back", INK2C, Color.WHITE) { go("Home") })
+        head.addView(initialTile(cat.name, cat.color, 44).apply {
+            (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(act, 6)
+        })
         val ht = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(dp(act, 12), 0, 0, 0)
         }
-        ht.addView(txt("Your Digital Workspace", 20f, p.ink, bold = true))
-        ht.addView(txt("Tap an account to open its chat.", 13f, p.sub)
-            .apply { setPadding(0, dp(act, 4), 0, 0) })
-        if (current != null) ht.addView(txt(
-            "Muse AI Browser · ${current.name}", 12.5f, PURPLE, bold = true)
-            .apply { setPadding(0, dp(act, 8), 0, 0) })
-        heroTop.addView(ht)
-        heroTop.addView(FrameLayout(act).apply {
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(p.lav); setStroke(dp(act, 1), p.line)
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(act, 84), dp(act, 84))
-            addView(mascotView(act, 68).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    dp(act, 68), dp(act, 68), Gravity.CENTER)
-            })
+        ht.addView(txt(cat.name, 19f, INK2C, bold = true).apply { maxLines = 1 })
+        ht.addView(txt(UrlPolicy.hostOf(cat.url) ?: cat.url, 12.5f, MUTEDC))
+        head.addView(ht)
+        head.addView(iconButton(act, Icon.DOTS, "Category options", MUTEDC, null, 40) {
+            val spaces = Store.spacesIn(act, cat.id).size
+            showSheet(act, cat.name,
+                "${cat.url}\nNavigation: ${cat.policy} · $spaces spaces",
+                listOf(
+                    SheetItem("Edit category", "Name, URL and navigation policy",
+                        Icon.EDIT) { categoryDialog(cat) },
+                    SheetItem("Delete category",
+                        if (spaces > 0) "Remove its $spaces spaces first - " +
+                            "sessions are never deleted from here"
+                        else "This category has no spaces",
+                        Icon.TRASH, danger = true) {
+                        if (Store.deleteCategory(act, cat.id)) {
+                            Toast.makeText(act, "${cat.name} deleted",
+                                Toast.LENGTH_SHORT).show()
+                            go("Home")
+                        } else Toast.makeText(act,
+                            "Cannot delete: ${cat.name} still has spaces. " +
+                                "Remove them first.", Toast.LENGTH_LONG).show()
+                    }))
         })
-        hero.addView(heroTop)
-        if (current != null) {
-            hero.addView(btn("Open Muse AI Browser — ${current.name}", true, Icon.GLOBE) {
-                openProfile(act, current.slot)
-            })
-        }
-        val stats = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = rounded(act, 16, p.lav)
-            setPadding(dp(act, 8), dp(act, 12), dp(act, 8), dp(act, 12))
+        body.addView(head)
+
+        val banner = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(act, 16, Color.parseColor("#E2F2F3"))
+            setPadding(dp(act, 14), dp(act, 12), dp(act, 14), dp(act, 12))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(act, 10) }
+            ).apply { setMargins(0, 0, 0, dp(act, 10)) }
         }
-        for ((v, l, green) in listOf(
-            Triple("${accounts.size}/${Store.MAX_ACCOUNTS}", "Total", false),
-            Triple("$conn", "Connected", true),
-            Triple("${accounts.size - conn}", "Offline", false),
-            Triple(if (Store.flag(act, "bgWatch")) "On" else "Off", "Keep-Alive", true))) {
-            val c = LinearLayout(act).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            c.addView(txt(v, 17f, if (green) GREEN else p.ink, bold = true)
-                .apply { gravity = Gravity.CENTER; maxLines = 1 })
-            c.addView(txt(l, 11.5f, p.sub).apply { gravity = Gravity.CENTER; maxLines = 1 })
-            stats.addView(c)
-        }
-        hero.addView(stats)
-        body.addView(hero)
+        banner.addView(txt("Navigation: ${cat.policy}", 13.5f, TEAL, bold = true))
+        banner.addView(txt(when (cat.policy) {
+            "Strict" -> "Only ${UrlPolicy.hostOf(cat.url)} opens inside; other links ask first."
+            "Ask" -> "Links outside ${UrlPolicy.hostOf(cat.url)} ask before opening."
+            "Open" -> "Normal browsing, still isolated in each space."
+            else -> "Login redirects allowed, other links ask first."
+        }, 12.5f, MUTEDC).apply { setPadding(0, dp(act, 3), 0, 0) })
+        body.addView(banner)
 
-        // Quick Actions.
-        val qaHead = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(act, 2), dp(act, 14), dp(act, 2), dp(act, 6))
+        val spaces = Store.spacesIn(act, cat.id)
+        if (spaces.isEmpty()) {
+            body.addView(txt("No spaces yet. Add one and sign in on the " +
+                "official ${UrlPolicy.hostOf(cat.url)} page - the login stays " +
+                "inside that space only.", 13f, MUTEDC)
+                .apply { setPadding(dp(act, 2), dp(act, 8), dp(act, 2), dp(act, 4)) })
         }
-        qaHead.addView(txt("Quick Actions", 17f, p.ink, bold = true).apply {
+        for (acc in spaces) body.addView(spaceCard(acc))
+        body.addView(tealButton("+  ADD SPACE") { addSpaceDialog(cat) })
+        body.addView(infoBanner(
+            "${Store.accounts(act).size} of ${Store.MAX_ACCOUNTS} spaces used " +
+                "across all categories (isolated-profile limit)."))
+    }
+
+    private fun addSpaceDialog(cat: Category) {
+        if (Store.accounts(act).size >= Store.MAX_ACCOUNTS) {
+            Toast.makeText(act, "All ${Store.MAX_ACCOUNTS} isolated spaces are " +
+                "in use. Remove a space to add another.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val dialog = Dialog(act)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val root = sheetRoot("Add space to ${cat.name}",
+            "A separate isolated browser for ${UrlPolicy.hostOf(cat.url)}. " +
+                "Sign in on the official page after opening it.")
+        val input = dialogInput("e.g. Work account", "")
+        root.addView(input)
+        root.addView(dialogActions(dialog, "ADD SPACE") {
+            val acc = Store.add(act, input.text.toString().trim(), cat.id)
+            if (acc != null) {
+                Toast.makeText(act, "${acc.name} added - tap it to sign in",
+                    Toast.LENGTH_SHORT).show()
+                refresh()
+            }
+            true
+        })
+        showDialog(dialog, root)
+    }
+
+    private fun sheetRoot(title: String, sub: String): LinearLayout {
+        val root = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadii = floatArrayOf(dp(act, 24).toFloat(), dp(act, 24).toFloat(),
+                    dp(act, 24).toFloat(), dp(act, 24).toFloat(), 0f, 0f, 0f, 0f)
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(act, 20), dp(act, 18), dp(act, 20), dp(act, 16))
+        }
+        root.addView(txt(title, 17f, INK2C, bold = true))
+        if (sub.isNotBlank()) root.addView(txt(sub, 13f, MUTEDC)
+            .apply { setPadding(0, dp(act, 4), 0, dp(act, 12)) })
+        return root
+    }
+
+    private fun dialogInput(hint: String, initial: String): EditText =
+        EditText(act).apply {
+            this.hint = hint; setText(initial); setSelection(text.length)
+            setTextColor(INK2C); setHintTextColor(MUTEDC); textSize = 14.5f
+            background = rounded(act, 14, Color.WHITE, BORDERC)
+            setPadding(dp(act, 14), dp(act, 13), dp(act, 14), dp(act, 13))
+            maxLines = 1
             layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        qaHead.addView(txt("Manage all", 13f, PURPLE, bold = true).apply {
-            setPadding(dp(act, 10), dp(act, 8), dp(act, 2), dp(act, 8))
-            pressable(this); setOnClickListener { haptic(this); go("Library") }
-        })
-        body.addView(qaHead)
-        val actions = listOf(
-            Triple("Accounts", Icon.PEOPLE) { go("Accounts") },
-            Triple("Voice", Icon.MIC) { voice() },
-            Triple("Library", Icon.BOOK) { go("Library") },
-            Triple("Themes", Icon.PALETTE) { go("Themes") },
-            Triple("Sounds", Icon.SOUND) { go("Sounds") },
-            Triple("Automation", Icon.BOLT) { go("Automation") })
-        for (i in actions.indices step 3) {
-            val r = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
-            for (j in i until minOf(i + 3, actions.size)) {
-                val (labelText, icon, click) = actions[j]
-                val tile = LinearLayout(act).apply {
-                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-                    background = cardBg(act, 18)
-                    elevation = dp(act, 1).toFloat()
-                    setPadding(dp(act, 6), dp(act, 14), dp(act, 6), dp(act, 12))
-                    minimumHeight = dp(act, 92)
-                    layoutParams = LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                    ).apply { setMargins(dp(act, 4), dp(act, 4), dp(act, 4), dp(act, 4)) }
-                    pressable(this)
-                    setOnClickListener { haptic(this); click() }
-                }
-                tile.addView(pastelIcon(act, icon, j))
-                tile.addView(txt(labelText, 13f, p.ink, medium = true)
-                    .apply { gravity = Gravity.CENTER; setPadding(0, dp(act, 8), 0, 0) })
-                r.addView(tile)
-            }
-            body.addView(r)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(act, 6), 0, dp(act, 6)) }
         }
 
-        accountSection(body)
+    private fun dialogActions(dialog: Dialog, primary: String,
+                              onPrimary: () -> Boolean): View {
+        val bar = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(act, 12) }
+        }
+        bar.addView(LinearLayout(act).apply {
+            gravity = Gravity.CENTER
+            background = rounded(act, 14, Color.parseColor("#EEF3F4"))
+            minimumHeight = dp(act, 50)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { rightMargin = dp(act, 10) }
+            pressable(this)
+            setOnClickListener { dialog.dismiss() }
+            addView(txt("Cancel", 14f, INK2C, medium = true))
+        })
+        bar.addView(LinearLayout(act).apply {
+            gravity = Gravity.CENTER
+            background = rounded(act, 14, TEAL)
+            minimumHeight = dp(act, 50)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f)
+            pressable(this)
+            setOnClickListener { if (onPrimary()) dialog.dismiss() }
+            addView(txt(primary, 14f, Color.WHITE, bold = true))
+        })
+        return bar
+    }
 
-        val info = card(20)
-        info.addView(txt("Accounts & Sync", 16f, p.ink, bold = true))
-        info.addView(txt("Add up to ${Store.MAX_ACCOUNTS} accounts. After sign-in, each " +
-            "account's chats, images and files sync from the Muse server. " +
-            "Tap to learn more.", 13f, p.sub).apply { setPadding(0, dp(act, 6), 0, 0) })
-        info.addView(btn("How sync works", false, Icon.REFRESH) { go("Sync") })
-        body.addView(info)
+    private fun showDialog(dialog: Dialog, root: View) {
+        val scroll = MaxHeightScrollView(act, 0.85f).apply { addView(root) }
+        dialog.setContentView(scroll)
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.BOTTOM)
+            setBackgroundDrawableResource(android.R.color.transparent)
+        }
+        applySheetWindow(dialog.window, root)
+    }
+
+    private fun categoryDialog(existing: Category?) {
+        val presets = listOf(
+            Triple("Muse", "https://muse.ai", "#7C5CD6"),
+            Triple("ChatGPT", "https://chatgpt.com", "#0E7C86"),
+            Triple("Claude", "https://claude.ai", "#E8590C"),
+            Triple("Gemini", "https://gemini.google.com", "#2F6BFF"),
+            Triple("Facebook", "https://facebook.com", "#1877F2"),
+            Triple("Instagram", "https://instagram.com", "#D64570"),
+            Triple("YouTube", "https://youtube.com", "#E03131"),
+            Triple("GitHub", "https://github.com", "#202A2E"),
+            Triple("Gmail", "https://mail.google.com", "#D64545"),
+            Triple("Custom Website", "", "#69787D"))
+        var policy = existing?.policy ?: "Login-friendly"
+        val dialog = Dialog(act)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val root = sheetRoot(
+            if (existing == null) "Add category" else "Edit category",
+            "Presets only fill the name and URL. Any website works.")
+        val nameInput = dialogInput("Category name", existing?.name ?: "")
+        val urlInput = dialogInput("Website URL, e.g. example.com/admin",
+            existing?.url ?: "")
+        urlInput.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_URI
+
+        if (existing == null) {
+            root.addView(txt("Quick presets", 13.5f, INK2C, bold = true)
+                .apply { setPadding(0, 0, 0, dp(act, 8)) })
+            for (i in presets.indices step 3) {
+                val row = LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL }
+                for (j in i until minOf(i + 3, presets.size)) {
+                    val (name, url, color) = presets[j]
+                    val tile = LinearLayout(act).apply {
+                        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                        background = rounded(act, 16, Color.WHITE, BORDERC)
+                        setPadding(dp(act, 6), dp(act, 12), dp(act, 6), dp(act, 10))
+                        minimumHeight = dp(act, 84)
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                        ).apply { setMargins(dp(act, 4), dp(act, 4), dp(act, 4), dp(act, 4)) }
+                        pressable(this)
+                        setOnClickListener {
+                            haptic(this)
+                            if (name != "Custom Website") {
+                                nameInput.setText(name); urlInput.setText(url)
+                            } else { nameInput.setText(""); urlInput.setText("") }
+                        }
+                    }
+                    tile.addView(initialTile(name, Color.parseColor(color), 42, 999))
+                    tile.addView(txt(name, 12f, INK2C, medium = true).apply {
+                        gravity = Gravity.CENTER; maxLines = 1
+                        setPadding(0, dp(act, 7), 0, 0)
+                    })
+                    row.addView(tile)
+                }
+                root.addView(row)
+            }
+        }
+        root.addView(txt("Category name", 13f, INK2C, medium = true)
+            .apply { setPadding(0, dp(act, 12), 0, 0) })
+        root.addView(nameInput)
+        root.addView(txt("Website URL", 13f, INK2C, medium = true)
+            .apply { setPadding(0, dp(act, 8), 0, 0) })
+        root.addView(urlInput)
+        root.addView(txt("Navigation policy", 13f, INK2C, medium = true)
+            .apply { setPadding(0, dp(act, 12), 0, dp(act, 8)) })
+        val policyBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        fun renderPolicies() {
+            policyBox.removeAllViews()
+            val policies = listOf("Strict", "Login-friendly", "Ask", "Open")
+            for (i in policies.indices step 2) {
+                val row = LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL }
+                for (j in i until minOf(i + 2, policies.size)) {
+                    val pol = policies[j]; val sel = policy == pol
+                    row.addView(txt(pol, 13.5f,
+                        if (sel) Color.WHITE else INK2C, bold = sel).apply {
+                        gravity = Gravity.CENTER; maxLines = 1
+                        background = rounded(act, 999,
+                            if (sel) INK2C else Color.parseColor("#EEF3F4"))
+                        setPadding(dp(act, 10), dp(act, 12), dp(act, 10), dp(act, 12))
+                        minimumHeight = dp(act, 48)
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                        ).apply { setMargins(dp(act, 4), dp(act, 4), dp(act, 4), dp(act, 4)) }
+                        pressable(this)
+                        setOnClickListener { policy = pol; renderPolicies() }
+                    })
+                }
+                policyBox.addView(row)
+            }
+        }
+        renderPolicies()
+        root.addView(policyBox)
+        root.addView(dialogActions(dialog,
+            if (existing == null) "CREATE CATEGORY" else "SAVE") {
+            val name = nameInput.text.toString().trim()
+            val url = urlInput.text.toString().trim()
+            if (Store.normalizeUrl(url) == null) {
+                Toast.makeText(act, "Enter a valid website URL, " +
+                    "e.g. example.com", Toast.LENGTH_LONG).show()
+                return@dialogActions false
+            }
+            if (existing == null) {
+                val cat = Store.addCategory(act, name, url, policy)
+                if (cat != null) {
+                    currentCatId = cat.id
+                    Toast.makeText(act, "${cat.name} created - add a space",
+                        Toast.LENGTH_SHORT).show()
+                    go("Category")
+                }
+            } else {
+                if (Store.editCategory(act, existing.id, name, url, policy)) {
+                    Toast.makeText(act, "Category saved", Toast.LENGTH_SHORT).show()
+                    refresh()
+                }
+            }
+            true
+        })
+        showDialog(dialog, root)
     }
 
     private fun accountSection(body: LinearLayout) {
@@ -625,9 +1020,9 @@ class HomeUi(private val act: Activity) {
     private fun accounts(body: LinearLayout) {
         rowIndex = 0
         header(body)
-        screenTitle(body, "Accounts",
-            "Each account is a separate browser tab with its own saved login. " +
-                "Only muse.ai opens inside.")
+        screenTitle(body, "Spaces",
+            "Each space is a separate isolated browser with its own saved " +
+                "login, inside its category website.")
         accountSection(body)
     }
 
@@ -856,7 +1251,7 @@ class HomeUi(private val act: Activity) {
             background = cardBg(act, 16)
             elevation = dp(act, 1).toFloat()
             setPadding(dp(act, 10), dp(act, 8), dp(act, 4), dp(act, 8))
-            minimumHeight = dp(act, 56)
+            minimumHeight = dp(act, 48)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(act, 3), 0, dp(act, 3)) }
@@ -897,7 +1292,7 @@ class HomeUi(private val act: Activity) {
             background = cardBg(act, 16)
             elevation = dp(act, 1).toFloat()
             setPadding(dp(act, 10), dp(act, 8), dp(act, 4), dp(act, 8))
-            minimumHeight = dp(act, 56)
+            minimumHeight = dp(act, 48)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(act, 3), 0, dp(act, 3)) }
@@ -1681,7 +2076,7 @@ class HomeUi(private val act: Activity) {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                 background = if (sel) rounded(act, 18, p.lav) else null
                 setPadding(dp(act, 4), dp(act, 7), dp(act, 4), dp(act, 7))
-                minimumHeight = dp(act, 56)
+                minimumHeight = dp(act, 48)
                 layoutParams = LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 pressable(this)

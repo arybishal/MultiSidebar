@@ -6,7 +6,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class Account(val slot: Int, var name: String, var color: Int, val gen: Int, var pinned: Boolean = false, var category: String = "Personal", var lastActive: Long = 0, var opens: Int = 0)
+data class Account(val slot: Int, var name: String, var color: Int, val gen: Int, var pinned: Boolean = false, var category: String = "Personal", var lastActive: Long = 0, var opens: Int = 0, var catId: String = "muse")
+
+/** Universal category: a website (name + URL) holding isolated spaces. */
+data class Category(var id: String, var name: String, var url: String,
+                    var color: Int, var policy: String = "Login-friendly")
 
 /**
  * Account list shared by every profile process. Stored as one small JSON
@@ -15,10 +19,11 @@ data class Account(val slot: Int, var name: String, var color: Int, val gen: Int
  * Writes are atomic (temp file + rename) and rare (add/rename/remove).
  */
 object Store {
-    // User direction 2026-12-23: up to 8 Muse accounts. Existing accounts
-    // beyond 8 (from older versions) are kept, never deleted; adding is
-    // capped at 8. Physical profile processes stay 12 so old slots work.
-    const val MAX_ACCOUNTS = 8
+    // v3.0.0 Universal: spaces are capped at 12 because each space is a
+    // physical profile process (:profile1..12) with its own WebView data
+    // directory. That is the honest isolation limit on this architecture;
+    // categories themselves are unlimited.
+    const val MAX_ACCOUNTS = 12
     const val PHYSICAL_SLOTS = 12
     const val HOME_URL = "https://muse.ai"
     const val ACTION_CLEAR_PROFILE = "com.arybishal.multisidebar.CLEAR_PROFILE"
@@ -32,6 +37,14 @@ object Store {
         Color.parseColor("#4D4D4D"), Color.parseColor("#666666"),
         Color.parseColor("#1A1A1A"), Color.parseColor("#2B2B2B"),
         Color.parseColor("#555555")
+    )
+    val SPACE_COLORS = intArrayOf(
+        Color.parseColor("#0E7C86"), Color.parseColor("#7C5CD6"),
+        Color.parseColor("#2F6BFF"), Color.parseColor("#E8590C"),
+        Color.parseColor("#0E9F6E"), Color.parseColor("#D64570"),
+        Color.parseColor("#202A2E"), Color.parseColor("#B97A0B"),
+        Color.parseColor("#1B9AAA"), Color.parseColor("#5F3DC4"),
+        Color.parseColor("#C2255C"), Color.parseColor("#2B8A3E")
     )
     val PALETTE_NAMES = arrayOf(
         "Black", "Charcoal", "Graphite", "Gray", "Silver", "Ink",
@@ -98,7 +111,8 @@ object Store {
                     o.optInt("color", PALETTE[0]), o.optInt("gen", 1),
                     o.optBoolean("pinned", false),
                     o.optString("category", "Personal"),
-                    o.optLong("lastActive", 0), o.optInt("opens", 0)
+                    o.optLong("lastActive", 0), o.optInt("opens", 0),
+                    o.optString("catId", "muse").ifBlank { "muse" }
                 )
             )
         }
@@ -110,7 +124,7 @@ object Store {
         for (a in list.sortedBy { it.slot }) {
             arr.put(JSONObject().apply {
                 put("slot", a.slot); put("name", a.name)
-                put("color", a.color); put("gen", a.gen); put("pinned", a.pinned); put("category", a.category); put("lastActive", a.lastActive); put("opens", a.opens)
+                put("color", a.color); put("gen", a.gen); put("pinned", a.pinned); put("category", a.category); put("lastActive", a.lastActive); put("opens", a.opens); put("catId", a.catId)
             })
         }
         root.put("accounts", arr)
@@ -126,7 +140,7 @@ object Store {
         return readRoot(ctx).optJSONObject("gens")?.optInt(slot.toString(), 1) ?: 1
     }
 
-    fun add(ctx: Context, name: String): Account? {
+    fun add(ctx: Context, name: String, catId: String = "muse"): Account? {
         val root = readRoot(ctx)
         val list = accounts(ctx)
         if (list.size >= MAX_ACCOUNTS) return null
@@ -135,11 +149,91 @@ object Store {
         val gens = root.optJSONObject("gens") ?: JSONObject().also { root.put("gens", it) }
         val gen = gens.optInt(slot.toString(), 0) + 1
         gens.put(slot.toString(), gen)
-        val acc = Account(slot, name.ifBlank { "Account $slot" }, PALETTE[(slot - 1) % PALETTE.size], gen)
+        val acc = Account(slot, name.ifBlank { "Space $slot" }, SPACE_COLORS[(slot - 1) % SPACE_COLORS.size], gen, catId = catId)
         list.add(acc)
         saveAccounts(ctx, root, list)
         return acc
     }
+
+
+    // ---- Universal categories (v3.0.0) ----
+    // Migration: a v2.2.7 accounts.json has no "categories" array and its
+    // accounts have no catId. categories() then synthesizes the Muse
+    // category and accounts default to catId "muse" — slot and gen are
+    // never touched, so every existing login/session is preserved.
+    fun defaultCategory() = Category("muse", "Muse", HOME_URL,
+        Color.parseColor("#7C5CD6"), "Login-friendly")
+
+    fun categories(ctx: Context): MutableList<Category> {
+        val arr = readRoot(ctx).optJSONArray("categories")
+        val list = mutableListOf<Category>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(Category(o.optString("id"), o.optString("name", "Category"),
+                o.optString("url", HOME_URL), o.optInt("color", SPACE_COLORS[0]),
+                o.optString("policy", "Login-friendly")))
+        }
+        if (list.none { it.id == "muse" } &&
+            accounts(ctx).any { it.catId == "muse" }) list.add(0, defaultCategory())
+        if (list.isEmpty()) list.add(defaultCategory())
+        return list
+    }
+
+    fun category(ctx: Context, id: String): Category =
+        categories(ctx).firstOrNull { it.id == id } ?: defaultCategory()
+
+    fun categoryFor(ctx: Context, acc: Account): Category = category(ctx, acc.catId)
+
+    @Synchronized
+    private fun saveCategories(ctx: Context, list: List<Category>) {
+        val root = readRoot(ctx); val arr = JSONArray()
+        for (c in list) arr.put(JSONObject().apply {
+            put("id", c.id); put("name", c.name); put("url", c.url)
+            put("color", c.color); put("policy", c.policy)
+        })
+        root.put("categories", arr); writeRoot(ctx, root)
+    }
+
+    fun normalizeUrl(raw: String): String? {
+        var u = raw.trim()
+        if (u.isBlank()) return null
+        if (!u.contains("://")) u = "https://$u"
+        val host = UrlPolicy.hostOf(u) ?: return null
+        if (!host.contains(".")) return null
+        return u
+    }
+
+    @Synchronized
+    fun addCategory(ctx: Context, name: String, url: String, policy: String): Category? {
+        val norm = normalizeUrl(url) ?: return null
+        val list = categories(ctx)
+        val id = "cat" + System.currentTimeMillis().toString(36)
+        val cat = Category(id, name.ifBlank { UrlPolicy.hostOf(norm) ?: "Category" },
+            norm, SPACE_COLORS[list.size % SPACE_COLORS.size], policy)
+        list.add(cat); saveCategories(ctx, list); return cat
+    }
+
+    @Synchronized
+    fun editCategory(ctx: Context, id: String, name: String, url: String,
+                     policy: String): Boolean {
+        val norm = normalizeUrl(url) ?: return false
+        val list = categories(ctx)
+        val cat = list.firstOrNull { it.id == id } ?: return false
+        cat.name = name.ifBlank { cat.name }; cat.url = norm; cat.policy = policy
+        saveCategories(ctx, list); return true
+    }
+
+    /** Delete only an empty category; spaces/sessions are never deleted here. */
+    @Synchronized
+    fun deleteCategory(ctx: Context, id: String): Boolean {
+        if (accounts(ctx).any { it.catId == id }) return false
+        val list = categories(ctx)
+        if (!list.removeAll { it.id == id }) return false
+        saveCategories(ctx, list); return true
+    }
+
+    fun spacesIn(ctx: Context, catId: String): List<Account> =
+        accounts(ctx).filter { it.catId == catId }
 
     fun rename(ctx: Context, slot: Int, name: String) {
         val root = readRoot(ctx); val list = accounts(ctx)
@@ -173,7 +267,7 @@ object Store {
     }
 
     /** Last muse.ai page per slot, so reopening a tab returns where it was.
-     *  Only restorable muse.ai URLs are ever stored (see UrlPolicy). */
+     *  Only https URLs are stored (see UrlPolicy). */
     @Synchronized
     fun lastUrl(ctx: Context, slot: Int): String? {
         val url = readRoot(ctx).optJSONObject("lastUrls")
@@ -183,7 +277,12 @@ object Store {
 
     @Synchronized
     fun setLastUrl(ctx: Context, slot: Int, url: String) {
-        if (!UrlPolicy.isRestorable(url)) return
+        val acc = account(ctx, slot)
+        val domain = acc?.let { UrlPolicy.domainOf(categoryFor(ctx, it).url) }
+        if (!UrlPolicy.isRestorableFor(url, domain) &&
+            !UrlPolicy.isRestorable(url)) return
+        // Never store another category's page as this space's last page.
+        if (domain != null && !UrlPolicy.isRestorableFor(url, domain)) return
         val root = readRoot(ctx)
         val urls = root.optJSONObject("lastUrls")
             ?: JSONObject().also { root.put("lastUrls", it) }
@@ -267,6 +366,7 @@ object Store {
         val r = readRoot(ctx); val out = JSONObject()
         out.put("app", "MultiSidebar"); out.put("backupVersion", 1)
         out.put("accounts", r.optJSONArray("accounts") ?: JSONArray())
+        out.put("categories", r.optJSONArray("categories") ?: JSONArray())
         for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent"))
             if (r.has(k)) out.put(k, r.get(k))
         return out.toString(2)
@@ -285,7 +385,28 @@ object Store {
                     it.name = o.optString("name", it.name); it.category = o.optString("category", it.category)
                 }
             }
-            saveAccounts(ctx, r, list)
+            // Merge categories by id (metadata only, never sessions).
+            val cats = categories(ctx)
+            val incCats = incoming.optJSONArray("categories") ?: JSONArray()
+            for (i in 0 until incCats.length()) {
+                val o = incCats.optJSONObject(i) ?: continue
+                val id = o.optString("id"); if (id.isBlank()) continue
+                if (cats.none { it.id == id }) cats.add(Category(id,
+                    o.optString("name", "Category"), o.optString("url", HOME_URL),
+                    o.optInt("color", SPACE_COLORS[0]),
+                    o.optString("policy", "Login-friendly")))
+            }
+            saveCategories(ctx, cats)
+            // Spaces keep their catId only if that category now exists.
+            val inc2 = incoming.optJSONArray("accounts") ?: JSONArray()
+            for (i in 0 until inc2.length()) {
+                val o = inc2.optJSONObject(i) ?: continue
+                val cid = o.optString("catId", "muse")
+                list.firstOrNull { it.slot == o.optInt("slot") }?.let {
+                    if (cats.any { c -> c.id == cid }) it.catId = cid
+                }
+            }
+            saveAccounts(ctx, readRoot(ctx), list)
             val r2 = readRoot(ctx)
             for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent"))
                 if (incoming.has(k)) r2.put(k, incoming.get(k))

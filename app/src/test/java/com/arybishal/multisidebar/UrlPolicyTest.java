@@ -44,11 +44,43 @@ public class UrlPolicyTest {
                 UrlPolicy.classify("tel:+123", "https://muse.ai"));
     }
 
-    @Test public void restorableOnlyMuseHttps() {
+    @Test public void restorableHttpsNonAuth() {
         assertTrue(UrlPolicy.isRestorable("https://muse.ai/chat/abc"));
+        assertTrue(UrlPolicy.isRestorable("https://chatgpt.com/c/1"));
         assertFalse(UrlPolicy.isRestorable("https://auth.muse.ai/login"));
-        assertFalse(UrlPolicy.isRestorable("https://www.facebook.com/"));
+        assertFalse(UrlPolicy.isRestorable("https://accounts.google.com/"));
         assertFalse(UrlPolicy.isRestorable("http://muse.ai/"));
         assertFalse(UrlPolicy.isRestorable(null));
+        assertTrue(UrlPolicy.isRestorableFor(
+                "https://www.facebook.com/me", "facebook.com"));
+        assertFalse(UrlPolicy.isRestorableFor(
+                "https://chatgpt.com/", "facebook.com"));
+    }
+
+    @Test public void universalDecide() {
+        // Login-friendly default
+        assertEquals(UrlPolicy.ALLOW, UrlPolicy.decide(
+                "https://chatgpt.com/c/1", null, "chatgpt.com", "Login-friendly"));
+        assertEquals(UrlPolicy.ALLOW, UrlPolicy.decide(
+                "https://accounts.google.com/o/oauth2",
+                "https://chatgpt.com", "chatgpt.com", "Login-friendly"));
+        assertEquals(UrlPolicy.ALLOW, UrlPolicy.decide(
+                "https://appleid.apple.com/auth", "https://chatgpt.com",
+                "chatgpt.com", "Login-friendly"));
+        assertEquals(UrlPolicy.ASK_EXTERNAL, UrlPolicy.decide(
+                "https://www.youtube.com/watch", "https://chatgpt.com",
+                "chatgpt.com", "Login-friendly"));
+        assertEquals(UrlPolicy.ASK_EXTERNAL, UrlPolicy.decide(
+                "https://chatgpt.com.evil.com/", null, "chatgpt.com", "Login-friendly"));
+        // Strict blocks even auth hosts; Ask asks; Open allows.
+        assertEquals(UrlPolicy.ASK_EXTERNAL, UrlPolicy.decide(
+                "https://accounts.google.com/", "https://example.com",
+                "example.com", "Strict"));
+        assertEquals(UrlPolicy.ASK_EXTERNAL, UrlPolicy.decide(
+                "https://other.com/", "https://example.com", "example.com", "Ask"));
+        assertEquals(UrlPolicy.ALLOW, UrlPolicy.decide(
+                "https://other.com/", "https://example.com", "example.com", "Open"));
+        assertEquals(UrlPolicy.ALLOW, UrlPolicy.decide(
+                "https://sub.example.com/x", null, "www.example.com", "Strict"));
     }
 }
