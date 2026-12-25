@@ -750,7 +750,8 @@ class HomeUi(private val act: Activity) {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        t.addView(txt(cat.name + " · " + if (acc.lastActive == 0L) "Not opened yet"
+        t.addView(txt(cat.name + " · " + if (acc.closed) "Closed · login kept"
+            else if (acc.lastActive == 0L) "Not opened yet"
             else relTime(acc.lastActive), 12.5f, MUTEDC).apply {
             setPadding(0, dp(act, 3), 0, 0); maxLines = 1 })
         c.addView(t)
@@ -855,7 +856,8 @@ class HomeUi(private val act: Activity) {
             cell.addView(txt(acc.name, 15f, INK2C, medium = true).apply {
                 maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(0, dp(act, 12), 0, 0) })
-            cell.addView(txt(relTime(acc.lastActive), 12.5f, MUTEDC)
+            cell.addView(txt(if (acc.closed) "Closed · login kept"
+                else relTime(acc.lastActive), 12.5f, MUTEDC)
                 .apply { setPadding(0, dp(act, 3), 0, 0) })
             cells.add(cell)
         }
@@ -1300,7 +1302,8 @@ class HomeUi(private val act: Activity) {
             (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(act, 8) })
         t.addView(nameRow)
         t.addView(txt("${Store.categoryFor(act, acc).name} · " +
-            if (acc.lastActive == 0L) "Not opened yet" else relTime(acc.lastActive),
+            if (acc.closed) "Closed · login kept"
+            else if (acc.lastActive == 0L) "Not opened yet" else relTime(acc.lastActive),
             12.5f, p.sub).apply {
             setPadding(0, dp(act, 3), 0, 0); maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END

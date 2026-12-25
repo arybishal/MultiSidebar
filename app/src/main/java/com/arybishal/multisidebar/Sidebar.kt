@@ -101,6 +101,7 @@ fun buildSidebar(
         status.addView(statusDot(ctx, acc.lastActive > 0))
         status.addView(label(ctx,
             if (active) "  Open now · ${Store.categoryFor(ctx, acc).name}"
+            else if (acc.closed) "  Closed · login kept · tap to reopen"
             else "  ${Store.categoryFor(ctx, acc).name} · " +
                 if (acc.lastActive == 0L) "Not opened yet" else relTimeLabel(acc.lastActive), 12f, pal(ctx).sub).apply { maxLines = 1 })
         texts.addView(status)
@@ -132,7 +133,8 @@ fun buildSidebar(
         ).apply { topMargin = dp(ctx, 10) }
     })
     footer.addView(label(ctx,
-        "Long-press a space to rename the tab, pin or remove. You sign in yourself " +
+        "Tap + for a new tab, X on a tab closes it without logout. " +
+            "Long-press a space to rename, pin or remove. You sign in yourself " +
             "on the official website — this app never sees your password.",
         12f, pal(ctx).sub).apply { setPadding(dp(ctx, 4), dp(ctx, 12), dp(ctx, 4), 0) })
     root.addView(footer)
@@ -203,8 +205,10 @@ fun showOverview(
             card.addView(label(ctx, acc.name + if (acc.pinned) " · pinned" else "",
                 15f, pal(ctx).ink, medium = true)
                 .apply { setPadding(0, dp(ctx, 10), 0, 0); maxLines = 1 })
-            card.addView(label(ctx, cat.name + " · " +
-                if (active) "Open now" else relTimeLabel(acc.lastActive),
+            card.addView(label(ctx,
+                if (active) cat.name + " · Open now"
+                else if (acc.closed) "Closed · login kept"
+                else cat.name + " · " + relTimeLabel(acc.lastActive),
                 12f, pal(ctx).sub).apply { setPadding(0, dp(ctx, 3), 0, 0); maxLines = 1 })
             grid.addView(card)
         }
@@ -822,6 +826,24 @@ fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: ()
             SheetItem("Open account", "Opens ${UrlPolicy.hostOf(acc.url.ifBlank { Store.categoryFor(activity, acc).url }) ?: "its website"}", Icon.FORWARD) {
                 if (acc.slot != activeSlot) openProfile(activity, acc.slot)
             },
+            if (acc.closed)
+                SheetItem("Reopen tab", "Login kept — opens where you left it", Icon.FORWARD) {
+                    Store.setClosed(activity, acc.slot, false)
+                    if (acc.slot != activeSlot) openProfile(activity, acc.slot)
+                    else onChanged()
+                }
+            else
+                SheetItem("Close tab", "Closes the space only — no logout, login kept", Icon.CLOSE) {
+                    if (acc.slot == activeSlot && activity is ProfileActivity)
+                        activity.closeSpace(acc)
+                    else {
+                        Store.setClosed(activity, acc.slot, true)
+                        Toast.makeText(activity,
+                            "${acc.name} closed — login kept",
+                            Toast.LENGTH_SHORT).show()
+                        onChanged()
+                    }
+                },
             SheetItem("Remove account",
                 "Deletes only this tab's saved login and browsing data",
                 Icon.TRASH, danger = true) {
@@ -919,8 +941,9 @@ fun showWelcome(activity: Activity) {
                 "Sign in once per tab on the official website page " +
                     "(email/phone + code works best).", Icon.PEOPLE) {},
             SheetItem("Logins stay saved",
-                "Closing the app never signs you out — reopen and every " +
-                    "tab is still logged in, right where you left it.", Icon.LOCK) {},
+                "Closing the app or tapping X on a tab never signs you " +
+                    "out — reopen the space and it is still logged in, " +
+                    "right where you left it. + adds a new tab.", Icon.LOCK) {},
             SheetItem("Only its URL opens inside",
                 "Links to other sites ask before opening in your normal browser.",
                 Icon.SHIELD) {},

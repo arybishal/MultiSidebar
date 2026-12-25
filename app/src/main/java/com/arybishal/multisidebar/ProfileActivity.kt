@@ -93,7 +93,6 @@ abstract class ProfileActivity : Activity() {
     private lateinit var forwardBtn: View
     private lateinit var reloadBtn: View
     private lateinit var reloadIcon: IconView
-    private lateinit var overviewBtn: View
     private lateinit var findBar: LinearLayout
     private lateinit var findInput: EditText
     private lateinit var findCount: TextView
@@ -147,42 +146,18 @@ abstract class ProfileActivity : Activity() {
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.setBackgroundColor(p.bg)
 
-        // Muse AI browser bar at TOP: back/forward/reload/home, lock pill, menu.
+        // Top = tab bar only: account tabs (each with X close,
+        // login kept) + plus for a new isolated tab in this
+        // category. Back/forward/reload/switch/menu live ONCE in
+        // the bottom toolbar below — no duplicate top toolbar.
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(p.bg)
             setPadding(dp(this@ProfileActivity, 2), dp(this@ProfileActivity, 2),
                 dp(this@ProfileActivity, 2), dp(this@ProfileActivity, 2))
         }
-        backBtn = iconButton(this, Icon.BACK, "Back", p.ink, sizeDp = 34) {
-            if (webView.canGoBack()) webView.goBack() }
-        forwardBtn = iconButton(this, Icon.FORWARD, "Forward", p.ink, sizeDp = 34) {
-            if (webView.canGoForward()) webView.goForward() }
-        reloadIcon = iconView(this, Icon.RELOAD, p.ink, 23)
-        reloadBtn = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                dp(this@ProfileActivity, 34), dp(this@ProfileActivity, 34))
-            contentDescription = "Reload"; pressable(this)
-            setOnClickListener { haptic(this)
-                if (loading) webView.stopLoading() else webView.reload() }
-            addView(reloadIcon.apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    dp(this@ProfileActivity, 23), dp(this@ProfileActivity, 23),
-                    Gravity.CENTER)
-            })
-        }
-        val homeBtn = iconButton(this, Icon.HOME, "Category home", p.ink, sizeDp = 34) {
-            webView.loadUrl(homeUrl()) }
-        overviewBtn = iconButton(this, Icon.GRID, "All account browsers", p.ink, sizeDp = 34) {
-            showOverview(this, slot,
-                onPick = { acc -> if (acc.slot != slot) openProfile(this, acc.slot) },
-                onChanged = { refreshTabs() })
-        }
-        val menuBtn = iconButton(this, Icon.DOTS, "Menu", p.ink, sizeDp = 34) { showMenu() }
-        for (b in listOf(backBtn, forwardBtn, reloadBtn, homeBtn)) topBar.addView(b)
-
         // v2.2.5: no URL pill/bar shown at all (user: hide URL at top).
-        // One compact row: icon controls + account tab strip + add/grid/menu.
+        // One compact row: account tab strip + plus.
         // Allowlist/external-link safety unchanged internally.
         tabScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -199,21 +174,20 @@ abstract class ProfileActivity : Activity() {
         topBar.addView(FrameLayout(this).apply {
             background = gradient(this@ProfileActivity, 999)
             layoutParams = LinearLayout.LayoutParams(
-                dp(this@ProfileActivity, 32), dp(this@ProfileActivity, 32))
+                dp(this@ProfileActivity, 38), dp(this@ProfileActivity, 38))
             pressable(this)
-            contentDescription = "Add space in this category"
+            contentDescription = "Plus: add a new space tab in this category"
             setOnClickListener { haptic(this)
                 // Inside a category: + = new isolated tab, same
                 // category URL only, tab name asked, no manual URL.
                 addSpaceInCategoryDialog(this@ProfileActivity, category()) {
                     refreshTabs() } }
-            addView(iconView(this@ProfileActivity, Icon.PLUS, Color.WHITE, 22).apply {
+            addView(iconView(this@ProfileActivity, Icon.PLUS, Color.WHITE, 26).apply {
                 layoutParams = FrameLayout.LayoutParams(
-                    dp(this@ProfileActivity, 22), dp(this@ProfileActivity, 22),
+                    dp(this@ProfileActivity, 26), dp(this@ProfileActivity, 26),
                     Gravity.CENTER)
             })
         })
-        topBar.addView(overviewBtn); topBar.addView(menuBtn)
         content.addView(topBar)
         // Verified domain bar: the real host is always visible before login.
         val domainBar = LinearLayout(this).apply {
@@ -302,12 +276,24 @@ abstract class ProfileActivity : Activity() {
         fun barBtn(icon: Icon, desc: String, click: () -> Unit): View =
             iconButton(this, icon, desc, p.ink, sizeDp = 48, onClick = click).apply {
                 layoutParams = LinearLayout.LayoutParams(0, dp(this@ProfileActivity, 48), 1f) }
-        bottomBar.addView(barBtn(Icon.BACK, "Back") {
-            if (webView.canGoBack()) webView.goBack() })
-        bottomBar.addView(barBtn(Icon.FORWARD, "Forward") {
-            if (webView.canGoForward()) webView.goForward() })
-        bottomBar.addView(barBtn(Icon.RELOAD, "Reload") {
-            if (loading) webView.stopLoading() else webView.reload() })
+        backBtn = barBtn(Icon.BACK, "Back") { goBackOrHome() }
+        bottomBar.addView(backBtn)
+        forwardBtn = barBtn(Icon.FORWARD, "Forward") {
+            if (webView.canGoForward()) webView.goForward() }
+        bottomBar.addView(forwardBtn)
+        reloadIcon = iconView(this, Icon.RELOAD, p.ink, 23)
+        reloadBtn = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(this@ProfileActivity, 48), 1f)
+            contentDescription = "Reload"; pressable(this)
+            setOnClickListener { haptic(this)
+                if (loading) webView.stopLoading() else webView.reload() }
+            addView(reloadIcon.apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    dp(this@ProfileActivity, 23), dp(this@ProfileActivity, 23),
+                    Gravity.CENTER)
+            })
+        }
+        bottomBar.addView(reloadBtn)
         bottomBar.addView(barBtn(Icon.GRID, "Switch space") {
             showOverview(this, slot,
                 onPick = { acc -> if (acc.slot != slot) openProfile(this, acc.slot) },
@@ -352,13 +338,15 @@ abstract class ProfileActivity : Activity() {
     private fun refreshTabs(force: Boolean = false) {
         if (!::tabStrip.isInitialized) return
         val sig = Store.accounts(this).joinToString("|") {
-            "${it.slot}:${it.name}:${it.pinned}:${Store.lastUrl(this, it.slot) != null}"
+            "${it.slot}:${it.name}:${it.pinned}:${it.closed}:${Store.lastUrl(this, it.slot) != null}"
         } + "#" + slot
         if (!force && sig == tabsSignature && tabStrip.childCount > 0) return
         tabsSignature = sig
         tabStrip.removeAllViews()
         var activeTab: View? = null
-        for (acc in Store.accounts(this)) {
+        // Only open tabs show in the strip. A closed (X) space stays
+        // saved with its login and reopens from Home/Spaces/overview.
+        for (acc in Store.accounts(this).filter { !it.closed || it.slot == slot }) {
             val active = acc.slot == slot
             val tab = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -366,7 +354,7 @@ abstract class ProfileActivity : Activity() {
                 background = if (active) gradient(this@ProfileActivity, 999)
                              else rounded(this@ProfileActivity, 999, pal(this@ProfileActivity).card, pal(this@ProfileActivity).line)
                 setPadding(dp(this@ProfileActivity, 6), dp(this@ProfileActivity, 4),
-                    dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 4))
+                    dp(this@ProfileActivity, 4), dp(this@ProfileActivity, 4))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { rightMargin = dp(this@ProfileActivity, 10) }
@@ -394,6 +382,12 @@ abstract class ProfileActivity : Activity() {
                 maxLines = 1
             })
             tab.addView(texts)
+            // X = close this tab/space only, NO logout: login, session
+            // and last page are kept; reopen it any time from Home.
+            tab.addView(iconButton(this@ProfileActivity, Icon.CLOSE,
+                "Close ${acc.name} tab, login kept",
+                if (active) Color.WHITE else pal(this@ProfileActivity).sub,
+                null, 30) { closeSpace(acc) })
             if (active) activeTab = tab
             tabStrip.addView(tab)
         }
@@ -404,8 +398,8 @@ abstract class ProfileActivity : Activity() {
 
     private fun updateNavButtons() {
         if (!::webView.isInitialized) return
-        backBtn.alpha = if (webView.canGoBack()) 1f else 0.3f
-        forwardBtn.alpha = if (webView.canGoForward()) 1f else 0.3f
+        if (::backBtn.isInitialized) backBtn.alpha = 1f // back always works: page back, else Home
+        if (::forwardBtn.isInitialized) forwardBtn.alpha = if (webView.canGoForward()) 1f else 0.3f
         if (::reloadIcon.isInitialized) { reloadIcon.icon = if (loading) Icon.CLOSE else Icon.RELOAD; reloadIcon.invalidate() }
     }
 
@@ -529,6 +523,9 @@ abstract class ProfileActivity : Activity() {
                     showWelcome(this)
                 },
                 SheetItem("Check for updates", icon = Icon.DOWNLOAD) { Updater.check(this, manual = true) },
+                SheetItem("Close this tab", "Login kept — reopen from Home/Spaces, no logout", Icon.CLOSE) {
+                    account()?.let { closeSpace(it) }
+                },
                 SheetItem("Clear this tab's data & sign out",
                     "Only this account tab is cleared; others stay logged in",
                     Icon.TRASH, danger = true) {
@@ -889,23 +886,45 @@ abstract class ProfileActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
+    /** Back navigation: drawer/find first, then page history, then
+     *  Home. Back never logs out and never dead-ends on the first page. */
+    fun goBackOrHome() {
         when {
             drawerOpen -> closeDrawer()
             ::findBar.isInitialized && findBar.visibility == View.VISIBLE -> closeFind()
             ::webView.isInitialized && webView.canGoBack() -> webView.goBack()
-            else -> {
-                // One back never exits: return Home, session stays saved.
-                startActivity(Intent(this, MainActivity::class.java).apply {
-                    // Keep profile WebViews warm behind Home (no reload
-                    // on return); sessions are flushed in onPause.
-                    addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                })
-            }
+            else -> goHome()
         }
     }
+
+    fun goHome() {
+        // Keep profile WebViews warm behind Home (no reload on
+        // return); sessions are flushed in onPause.
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        })
+    }
+
+    /** X close: close the tab/space WITHOUT logout. Cookies, session,
+     *  last page, slot and generation are all kept; the space stays
+     *  saved and reopens (still logged in) from Home/Spaces/overview.
+     *  This is deliberately different from Remove / Clear & sign out. */
+    fun closeSpace(acc: Account) {
+        Store.setClosed(this, acc.slot, true)
+        Toast.makeText(this,
+            "${acc.name} closed — login kept, reopen from Home",
+            Toast.LENGTH_SHORT).show()
+        if (acc.slot == slot) {
+            CookieManager.getInstance().flush()
+            if (::webView.isInitialized)
+                webView.url?.let { Store.setLastUrl(this, slot, it) }
+            goHome()
+        } else refreshTabs(force = true)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() = goBackOrHome()
 
     override fun onPause() {
         super.onPause()

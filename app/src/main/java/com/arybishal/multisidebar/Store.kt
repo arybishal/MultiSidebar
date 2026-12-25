@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class Account(val slot: Int, var name: String, var color: Int, val gen: Int, var pinned: Boolean = false, var category: String = "Personal", var lastActive: Long = 0, var opens: Int = 0, var catId: String = "muse", var url: String = "", var viewMode: String = "Mobile")
+data class Account(val slot: Int, var name: String, var color: Int, val gen: Int, var pinned: Boolean = false, var category: String = "Personal", var lastActive: Long = 0, var opens: Int = 0, var catId: String = "muse", var url: String = "", var viewMode: String = "Mobile", var closed: Boolean = false)
 
 /** Universal category: a website (name + URL) holding isolated spaces. */
 data class Category(var id: String, var name: String, var url: String,
@@ -125,7 +125,8 @@ object Store {
                     o.optLong("lastActive", 0), o.optInt("opens", 0),
                     o.optString("catId", "muse").ifBlank { "muse" },
                     o.optString("url", ""),
-                    if (o.optString("viewMode", "Mobile") == "PC") "PC" else "Mobile"
+                    if (o.optString("viewMode", "Mobile") == "PC") "PC" else "Mobile",
+                    o.optBoolean("closed", false)
                 )
             )
         }
@@ -137,7 +138,7 @@ object Store {
         for (a in list.sortedBy { it.slot }) {
             arr.put(JSONObject().apply {
                 put("slot", a.slot); put("name", a.name)
-                put("color", a.color); put("gen", a.gen); put("pinned", a.pinned); put("category", a.category); put("lastActive", a.lastActive); put("opens", a.opens); put("catId", a.catId); put("url", a.url); put("viewMode", a.viewMode)
+                put("color", a.color); put("gen", a.gen); put("pinned", a.pinned); put("category", a.category); put("lastActive", a.lastActive); put("opens", a.opens); put("catId", a.catId); put("url", a.url); put("viewMode", a.viewMode); put("closed", a.closed)
             })
         }
         root.put("accounts", arr)
@@ -437,7 +438,18 @@ object Store {
     }
     @Synchronized fun touch(ctx: Context, slot: Int) {
         val root = readRoot(ctx); val list = accounts(ctx)
-        list.firstOrNull { it.slot == slot }?.let { it.lastActive = System.currentTimeMillis(); it.opens++ }
+        // Opening a space reopens its tab (closed = X was tapped;
+        // the login/session was never touched).
+        list.firstOrNull { it.slot == slot }?.let { it.lastActive = System.currentTimeMillis(); it.opens++; it.closed = false }
+        saveAccounts(ctx, root, list)
+    }
+
+    /** Close/reopen a space's tab only. Never clears cookies, session,
+     *  last page, slot or generation — closing is NOT logging out.
+     *  The space stays saved and reopens from Home/Spaces/overview. */
+    @Synchronized fun setClosed(ctx: Context, slot: Int, closed: Boolean) {
+        val root = readRoot(ctx); val list = accounts(ctx)
+        list.firstOrNull { it.slot == slot }?.closed = closed
         saveAccounts(ctx, root, list)
     }
     // Settings flags

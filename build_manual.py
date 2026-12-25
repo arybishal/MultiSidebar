@@ -10,7 +10,7 @@ ANDROID_JAR = SDK/"platforms/android-35/android.jar"
 JDK = HOME/"workspace/tools/jdk-17.0.21.1+2/bin"
 KOTLINC = HOME/"workspace/tools/kotlinc/bin/kotlinc"
 BUILD = ROOT/"build/manual"
-OUT = HOME/"workspace/MultiSidebar-v3.2.3.apk"
+OUT = HOME/"workspace/MultiSidebar-v3.2.4.apk"
 def run(*args, **kw):
     print("+", args[0], "..."); subprocess.run(args, check=True, **kw)
 def find_jar(name):
@@ -28,7 +28,7 @@ manifest = (ROOT/"app/src/main/AndroidManifest.xml").read_text().replace(
 (BUILD/"AndroidManifest.xml").write_text(manifest)
 run(str(BT/"aapt2"), "link", "-o", str(BUILD/"unsigned.apk"),
     "-I", str(ANDROID_JAR), "--manifest", str(BUILD/"AndroidManifest.xml"),
-    "--java", str(BUILD/"gen"), "--version-code", "20", "--version-name", "3.2.3",
+    "--java", str(BUILD/"gen"), "--version-code", "21", "--version-name", "3.2.4",
     "--min-sdk-version", "28", "--target-sdk-version", "35", *flats)
 # java sources first (UrlPolicy, R)
 java_src = [str(p) for p in (ROOT/"app/src/main/java").rglob("*.java")] + \
