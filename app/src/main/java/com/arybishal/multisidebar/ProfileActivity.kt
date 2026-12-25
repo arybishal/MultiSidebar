@@ -200,9 +200,13 @@ abstract class ProfileActivity : Activity() {
             background = gradient(this@ProfileActivity, 999)
             layoutParams = LinearLayout.LayoutParams(
                 dp(this@ProfileActivity, 32), dp(this@ProfileActivity, 32))
-            pressable(this); contentDescription = "Add account tab"
+            pressable(this)
+            contentDescription = "Add space in this category"
             setOnClickListener { haptic(this)
-                addAccountDialog(this@ProfileActivity) { refreshTabs() } }
+                // Inside a category: + = new isolated tab, same
+                // category URL only, tab name asked, no manual URL.
+                addSpaceInCategoryDialog(this@ProfileActivity, category()) {
+                    refreshTabs() } }
             addView(iconView(this@ProfileActivity, Icon.PLUS, Color.WHITE, 22).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     dp(this@ProfileActivity, 22), dp(this@ProfileActivity, 22),
@@ -510,7 +514,7 @@ abstract class ProfileActivity : Activity() {
                     showSettings(this,
                         onTextZoom = { zoom -> webView.settings.textZoom = zoom })
                 },
-                SheetItem("Edit this account", "Name, URL, category and view — login untouched", Icon.EDIT) {
+                SheetItem("Edit this tab", "Rename tab / view — website from category, login untouched", Icon.EDIT) {
                     Store.account(this, slot)?.let { acc ->
                         val oldUrl = homeUrl(); val oldMode = viewMode()
                         renameAccountDialog(this, acc) {

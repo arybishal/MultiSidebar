@@ -293,7 +293,24 @@ object Store {
         val norm = normalizeUrl(url) ?: return false
         val list = categories(ctx)
         val cat = list.firstOrNull { it.id == id } ?: return false
+        val oldUrl = cat.url
         cat.name = name.ifBlank { cat.name }; cat.url = norm; cat.policy = policy
+        // Category URL is the single source: tabs created from it
+        // (stored URL == old category URL, or blank legacy) follow
+        // the edit; a legacy tab with its own different URL keeps it.
+        // Logins/slots/gens untouched; stale last page cleared only
+        // when the host actually changes.
+        val root = readRoot(ctx); val accs = accounts(ctx)
+        var dirty = false
+        for (a in accs) if (a.catId == id) {
+            if (a.category != cat.name) { a.category = cat.name; dirty = true }
+            if (a.url.isBlank() || a.url == oldUrl) {
+                if (a.url != norm) { a.url = norm; dirty = true }
+                if (UrlPolicy.hostOf(oldUrl) != UrlPolicy.hostOf(norm))
+                    root.optJSONObject("lastUrls")?.remove(a.slot.toString())
+            }
+        }
+        if (dirty) saveAccounts(ctx, root, accs)
         saveCategories(ctx, list); return true
     }
 

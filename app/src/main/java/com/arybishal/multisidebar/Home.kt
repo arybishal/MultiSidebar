@@ -847,6 +847,9 @@ class HomeUi(private val act: Activity) {
             top.addView(siteTile(cat, 46))
             top.addView(View(act).apply {
                 layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+            // Rename tab pencil (name only, login untouched).
+            top.addView(iconButton(act, Icon.EDIT, "Rename ${acc.name}",
+                TEAL, null, 36) { renameTabDialog(act, acc) { refresh() } })
             top.addView(statusDot(act, acc.lastActive > 0))
             cell.addView(top)
             cell.addView(txt(acc.name, 15f, INK2C, medium = true).apply {
@@ -870,6 +873,11 @@ class HomeUi(private val act: Activity) {
                 (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL })
             addView(txt("Add space", 14f, TEAL, bold = true).apply {
                 gravity = Gravity.CENTER; setPadding(0, dp(act, 8), 0, 0) })
+            addView(txt("${UrlPolicy.hostOf(cat.url) ?: cat.url} only\nseparate login",
+                11.5f, MUTEDC).apply {
+                gravity = Gravity.CENTER; maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(act, 4), 0, 0) })
         })
         cells.add(LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
@@ -899,9 +907,10 @@ class HomeUi(private val act: Activity) {
     }
 
     private fun addSpaceDialog(cat: Category) {
-        // Same Add Account sheet, preset to this category; URL is shown
-        // and editable, assignment is matched from the URL host.
-        addAccountDialog(act, presetCat = cat) { refresh() }
+        // v3.2.3: inside a category, + asks only the tab name. The
+        // new isolated space opens the category URL only; the URL
+        // was entered once on the category and is never re-asked.
+        addSpaceInCategoryDialog(act, cat) { refresh() }
     }
 
     private fun sheetRoot(title: String, sub: String): LinearLayout {
@@ -1118,10 +1127,12 @@ class HomeUi(private val act: Activity) {
             minimumHeight = dp(act, 42)
             pressable(this)
             setOnClickListener {
-                haptic(this); addAccountDialog(act) { refresh() }
+                haptic(this)
+                val preset = Store.categories(act).firstOrNull { it.id == chip }
+                addAccountDialog(act, presetCat = preset) { refresh() }
             }
             addView(iconView(act, Icon.PLUS, Color.WHITE, 16))
-            addView(txt("  Add Account", 13f, Color.WHITE, bold = true))
+            addView(txt("  Add space", 13f, Color.WHITE, bold = true))
         })
         body.addView(head)
 
@@ -1296,7 +1307,7 @@ class HomeUi(private val act: Activity) {
         })
         top.addView(t)
         top.addView(iconButton(act, Icon.EDIT, "Rename ${acc.name}", PURPLE, p.lav, 36) {
-            renameAccountDialog(act, acc) { refresh() }
+            renameTabDialog(act, acc) { refresh() }
         })
         top.addView(iconButton(act, Icon.MIC, "Voice in ${acc.name}",
             PASTEL_INKS[1], PASTELS[1], 36) { voice(acc) })
@@ -2970,7 +2981,7 @@ class HomeUi(private val act: Activity) {
         val HELP = "How do accounts work?\nEach tab is a separate browser space. " +
             "Sign in once per tab on the official website page; the login stays " +
             "saved in that tab after closing the app.\n\n" +
-            "Which websites?\nAny website: Add Account asks its URL. Other links ask before " +
+            "Which websites?\nAny website: a category holds its name + URL once, and + inside it creates a tab for that URL only — no URL typed again. Other links ask before " +
             "opening in your normal browser.\n\n" +
             "Google/Facebook sign-in button not working?\nUse email/phone + code — " +
             "it is the reliable way inside apps.\n\n" +

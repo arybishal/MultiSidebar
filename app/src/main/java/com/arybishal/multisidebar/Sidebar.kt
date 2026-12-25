@@ -106,7 +106,7 @@ fun buildSidebar(
         texts.addView(status)
         row.addView(texts)
         row.addView(iconButton(ctx, Icon.EDIT, "Rename ${acc.name}") {
-            renameAccountDialog(activity, acc, onChanged)
+            renameTabDialog(activity, acc, onChanged)
         })
         listBox.addView(row)
     }
@@ -132,7 +132,7 @@ fun buildSidebar(
         ).apply { topMargin = dp(ctx, 10) }
     })
     footer.addView(label(ctx,
-        "Long-press a space to rename, pin or remove. You sign in yourself " +
+        "Long-press a space to rename the tab, pin or remove. You sign in yourself " +
             "on the official website — this app never sees your password.",
         12f, pal(ctx).sub).apply { setPadding(dp(ctx, 4), dp(ctx, 12), dp(ctx, 4), 0) })
     root.addView(footer)
@@ -386,20 +386,15 @@ fun showInfoSheet(activity: Activity, title: String, body: String,
         cancelLabel = "Close")
 }
 
-/** Add / edit account sheet (v3.2.1): URL is required, any website,
- *  no default site. Category chips are the real categories; the saved
- *  category is matched from the URL host (new category if none matches),
- *  so an account can never land in the wrong category. Mobile/PC view
- *  is per account. onSave returns false to keep the sheet open. */
-private fun accountInputSheet(
-    activity: Activity, title: String, message: String,
-    initialName: String, initialUrl: String, initialCatId: String?,
-    initialViewMode: String, positive: String,
-    onSave: (String, String, String?, String) -> Boolean
-) {
+/** v3.2.3 (Boss): a category's name + URL are entered ONCE, on the
+ *  category. Inside a category, + creates a new isolated space/tab
+ *  that opens only that category URL — no manual URL is asked again.
+ *  The tab can be renamed; its login is separate (own slot/gen =
+ *  own WebView data directory, so sessions never mix). */
+
+private fun sheetShell(activity: Activity, title: String,
+                       message: String): Pair<Dialog, LinearLayout> {
     val ctx = activity
-    var catId = initialCatId
-    var viewMode = if (initialViewMode == "PC") "PC" else "Mobile"
     val dialog = Dialog(activity)
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val root = LinearLayout(ctx).apply {
@@ -415,99 +410,302 @@ private fun accountInputSheet(
     root.addView(label(ctx, title, 17f, pal(ctx).ink, bold = true))
     if (message.isNotBlank()) root.addView(label(ctx, message, 13f, pal(ctx).sub)
         .apply { setPadding(0, dp(ctx, 4), 0, dp(ctx, 12)) })
-    fun field(hint: String, initial: String, uri: Boolean) = EditText(ctx).apply {
-        setText(initial); setSelection(text.length)
-        setTextColor(pal(ctx).ink); setHintTextColor(pal(ctx).sub); textSize = 15f
-        background = rounded(ctx, 16, pal(ctx).bg, pal(ctx).line)
-        setPadding(dp(ctx, 14), dp(ctx, 13), dp(ctx, 14), dp(ctx, 13))
-        inputType = InputType.TYPE_CLASS_TEXT or
-            if (uri) InputType.TYPE_TEXT_VARIATION_URI
-            else InputType.TYPE_TEXT_FLAG_CAP_WORDS
-        this.hint = hint; maxLines = 1
+    return dialog to root
+}
+
+private fun sheetField(ctx: Context, hint: String, initial: String,
+                       uri: Boolean = false) = EditText(ctx).apply {
+    setText(initial); setSelection(text.length)
+    setTextColor(pal(ctx).ink); setHintTextColor(pal(ctx).sub); textSize = 15f
+    background = rounded(ctx, 16, pal(ctx).bg, pal(ctx).line)
+    setPadding(dp(ctx, 14), dp(ctx, 13), dp(ctx, 14), dp(ctx, 13))
+    inputType = InputType.TYPE_CLASS_TEXT or
+        if (uri) InputType.TYPE_TEXT_VARIATION_URI
+        else InputType.TYPE_TEXT_FLAG_CAP_WORDS
+    this.hint = hint; maxLines = 1
+    layoutParams = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply { setMargins(0, dp(ctx, 8), 0, dp(ctx, 14)) }
+}
+
+private fun sheetChip(ctx: Context, text: String, sel: Boolean,
+                      click: () -> Unit) =
+    label(ctx, text, 13f, if (sel) Color.WHITE else pal(ctx).sub, bold = sel).apply {
+        background = if (sel) gradient(ctx, 999) else rounded(ctx, 999, pal(ctx).lav)
+        setPadding(dp(ctx, 16), dp(ctx, 9), dp(ctx, 16), dp(ctx, 9))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { rightMargin = dp(ctx, 8) }
+        pressable(this); setOnClickListener { click() }
+    }
+
+/** Locked website row: shows the category URL, never editable here. */
+private fun lockedSiteRow(ctx: Context, cat: Category): View {
+    val row = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        background = rounded(ctx, 16, pal(ctx).lav)
+        setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(0, dp(ctx, 8), 0, dp(ctx, 14)) }
     }
-    root.addView(sectionLabel(ctx, "Website URL"))
-    val urlInput = field("e.g. example.com or https://site.com/login",
-        initialUrl, uri = true)
-    root.addView(urlInput)
-    root.addView(sectionLabel(ctx, "Account name"))
-    val nameInput = field("e.g. Work account", initialName, uri = false)
-    root.addView(nameInput)
-    root.addView(sectionLabel(ctx, "Category"))
-    val chipRow = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(ctx, 8), 0, dp(ctx, 6))
+    row.addView(faviconTile(ctx, cat, 40))
+    val t = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        setPadding(dp(ctx, 12), 0, dp(ctx, 4), 0)
     }
-    fun chip(text: String, sel: Boolean, click: () -> Unit) =
-        label(ctx, text, 13f, if (sel) Color.WHITE else pal(ctx).sub, bold = sel).apply {
-            background = if (sel) gradient(ctx, 999) else rounded(ctx, 999, pal(ctx).lav)
-            setPadding(dp(ctx, 16), dp(ctx, 9), dp(ctx, 16), dp(ctx, 9))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(ctx, 8) }
-            pressable(this); setOnClickListener { click() }
-        }
-    fun renderChips() {
-        chipRow.removeAllViews()
-        chipRow.addView(chip("Auto from URL", catId == null) {
-            catId = null; renderChips() })
-        for (c in Store.categories(ctx)) {
-            chipRow.addView(chip(c.name, catId == c.id) {
-                catId = c.id; urlInput.setText(c.url)
-                urlInput.setSelection(urlInput.text.length); renderChips()
-            })
-        }
-    }
-    renderChips()
-    root.addView(android.widget.HorizontalScrollView(ctx).apply {
-        isHorizontalScrollBarEnabled = false; addView(chipRow)
+    t.addView(label(ctx, cat.name, 15f, pal(ctx).ink, medium = true)
+        .apply { maxLines = 1 })
+    t.addView(label(ctx, cat.url, 12f, pal(ctx).sub).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(0, dp(ctx, 2), 0, 0)
     })
-    root.addView(label(ctx,
-        "Category is matched from the URL host — a new category is " +
-            "created if none matches. This account opens only its URL.",
-        12f, pal(ctx).sub).apply { setPadding(0, dp(ctx, 2), 0, dp(ctx, 14)) })
-    root.addView(sectionLabel(ctx, "View for this account"))
-    val viewRow = LinearLayout(ctx).apply {
+    row.addView(t)
+    row.addView(iconView(ctx, Icon.LOCK, pal(ctx).sub, 18))
+    return row
+}
+
+private fun viewChips(ctx: Context, get: () -> String,
+                      set: (String) -> Unit): View {
+    val row = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(ctx, 8), 0, dp(ctx, 18))
     }
-    fun renderView() {
-        viewRow.removeAllViews()
-        viewRow.addView(chip("Mobile view", viewMode == "Mobile") {
-            viewMode = "Mobile"; renderView() })
-        viewRow.addView(chip("PC view", viewMode == "PC") {
-            viewMode = "PC"; renderView() })
+    fun render() {
+        row.removeAllViews()
+        row.addView(sheetChip(ctx, "Mobile view", get() == "Mobile") {
+            set("Mobile"); render() })
+        row.addView(sheetChip(ctx, "PC view", get() == "PC") {
+            set("PC"); render() })
     }
-    renderView(); root.addView(viewRow)
-    val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-    btnRow.addView(actionButton(ctx, "Cancel") { dialog.dismiss() }.apply {
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    render(); return row
+}
+
+private fun sheetActions(ctx: Context, dialog: Dialog, positive: String,
+                         onPositive: () -> Boolean): View {
+    val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+    row.addView(actionButton(ctx, "Cancel") { dialog.dismiss() }.apply {
+        layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             .apply { rightMargin = dp(ctx, 10) }
     })
-    btnRow.addView(actionButton(ctx, positive, true, Icon.CHECK) {
-        val url = Store.normalizeUrl(urlInput.text.toString())
-        if (url == null) {
-            Toast.makeText(ctx,
-                "Enter the website URL for this account, e.g. example.com",
-                Toast.LENGTH_LONG).show()
-            urlInput.requestFocus()
-        } else if (onSave(nameInput.text.toString().trim(), url, catId, viewMode)) {
-            dialog.dismiss()
-        }
+    row.addView(actionButton(ctx, positive, true, Icon.CHECK) {
+        if (onPositive()) dialog.dismiss()
     }.apply {
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     })
-    root.addView(btnRow)
-    dialog.setContentView(MaxHeightScrollView(ctx, 0.92f).apply { addView(root) })
+    return row
+}
+
+private fun showSheetDialog(activity: Activity, dialog: Dialog, root: View) {
+    dialog.setContentView(MaxHeightScrollView(activity, 0.92f).apply { addView(root) })
     dialog.show()
     dialog.window?.apply {
-        setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT)
         setGravity(Gravity.BOTTOM)
         setBackgroundDrawableResource(android.R.color.transparent)
         setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
     applySheetWindow(dialog.window, root)
-    (if (initialUrl.isBlank()) urlInput else nameInput).requestFocus()
+}
+
+/** Unique default tab name inside a category, e.g. "Facebook 2". */
+private fun defaultTabName(activity: Activity, cat: Category): String {
+    val taken = Store.accounts(activity).map { it.name.lowercase() }.toSet()
+    var n = Store.spacesIn(activity, cat.id).size + 1
+    while ("${cat.name} $n".lowercase() in taken) n++
+    return "${cat.name} $n"
+}
+
+/** Create the isolated space: new slot + bumped gen = separate
+ *  WebView storage/login. URL is the category URL, only. */
+private fun createSpace(activity: Activity, cat: Category, name: String,
+                        viewMode: String, onChanged: () -> Unit): Boolean {
+    val acc = Store.add(activity, name.ifBlank { defaultTabName(activity, cat) },
+        cat.id, cat.url, viewMode)
+    if (acc == null) {
+        Toast.makeText(activity, "Maximum ${Store.MAX_ACCOUNTS} spaces",
+            Toast.LENGTH_SHORT).show(); return false
+    }
+    Store.setAccountSite(activity, acc.slot, cat, cat.url, viewMode)
+    Toast.makeText(activity,
+        "${acc.name} created in ${cat.name} — tap it to sign in separately",
+        Toast.LENGTH_SHORT).show()
+    onChanged(); return true
+}
+
+private fun maxSpacesToast(activity: Activity): Boolean {
+    if (Store.accounts(activity).size < Store.MAX_ACCOUNTS) return false
+    Toast.makeText(activity, "Maximum ${Store.MAX_ACCOUNTS} spaces",
+        Toast.LENGTH_SHORT).show(); return true
+}
+
+/** Inside a category: + asks only the tab name (and view). The
+ *  website is locked to the category URL entered once. */
+fun addSpaceInCategoryDialog(activity: Activity, cat: Category,
+                             onChanged: () -> Unit) {
+    if (maxSpacesToast(activity)) return
+    val ctx = activity
+    var viewMode = "Mobile"
+    val (dialog, root) = sheetShell(activity, "New space in ${cat.name}",
+        "Opens ${UrlPolicy.hostOf(cat.url) ?: cat.url} only — the URL " +
+            "is set once on the category, so it is not asked again. " +
+            "This tab has its own separate login.")
+    root.addView(sectionLabel(ctx, "Website (from category)"))
+    root.addView(lockedSiteRow(ctx, cat))
+    root.addView(sectionLabel(ctx, "Tab name"))
+    val nameInput = sheetField(ctx, "e.g. Work, Personal, Page 2",
+        defaultTabName(activity, cat))
+    root.addView(nameInput)
+    root.addView(sectionLabel(ctx, "View for this tab"))
+    root.addView(viewChips(ctx, { viewMode }, { viewMode = it }))
+    root.addView(sheetActions(ctx, dialog, "Create space") {
+        createSpace(activity, cat, nameInput.text.toString().trim(),
+            viewMode, onChanged)
+    })
+    showSheetDialog(activity, dialog, root)
+    nameInput.requestFocus()
+}
+
+/** Global + (no category context): pick an existing category — its
+ *  URL is reused, not re-typed — or create a category once with
+ *  name + URL, then name the tab. No per-account URL anywhere. */
+fun addAccountDialog(activity: Activity, presetCat: Category? = null,
+                     onChanged: () -> Unit) {
+    if (presetCat != null) {
+        addSpaceInCategoryDialog(activity, presetCat, onChanged); return
+    }
+    if (maxSpacesToast(activity)) return
+    val ctx = activity
+    val cats = Store.categories(activity)
+    var selectedCatId: String? = cats.firstOrNull()?.id // null = new category
+    var viewMode = "Mobile"
+    val (dialog, root) = sheetShell(activity, "Add space",
+        "The website is set once on its category. Pick a category to " +
+            "reuse its URL, or create a new category with name + URL. " +
+            "Each tab then gets its own separate login.")
+    root.addView(sectionLabel(ctx, "Category (website)"))
+    val chipRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(ctx, 8), 0, dp(ctx, 6))
+    }
+    val detailBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    val newCatName = sheetField(ctx, "Category name, e.g. Facebook", "")
+    val newCatUrl = sheetField(ctx, "Website URL, e.g. facebook.com", "", uri = true)
+    fun renderCategory() {
+        chipRow.removeAllViews()
+        for (c in cats) chipRow.addView(sheetChip(ctx, c.name,
+            selectedCatId == c.id) { selectedCatId = c.id; renderCategory() })
+        chipRow.addView(sheetChip(ctx, "+ New category", selectedCatId == null) {
+            selectedCatId = null; renderCategory() })
+        detailBox.removeAllViews()
+        val sel = cats.firstOrNull { it.id == selectedCatId }
+        if (sel != null) {
+            detailBox.addView(lockedSiteRow(ctx, sel))
+        } else {
+            detailBox.addView(sectionLabel(ctx, "New category name"))
+            detailBox.addView(newCatName)
+            detailBox.addView(sectionLabel(ctx, "Website URL (entered once)"))
+            detailBox.addView(newCatUrl)
+        }
+    }
+    renderCategory()
+    root.addView(android.widget.HorizontalScrollView(ctx).apply {
+        isHorizontalScrollBarEnabled = false; addView(chipRow)
+    })
+    root.addView(detailBox)
+    root.addView(sectionLabel(ctx, "Tab name"))
+    val nameInput = sheetField(ctx, "e.g. Work, Personal, Page 2", "")
+    root.addView(nameInput)
+    root.addView(sectionLabel(ctx, "View for this tab"))
+    root.addView(viewChips(ctx, { viewMode }, { viewMode = it }))
+    root.addView(sheetActions(ctx, dialog, "Create space") {
+        val sel = cats.firstOrNull { it.id == selectedCatId }
+        val cat: Category? = if (sel != null) sel else {
+            val url = Store.normalizeUrl(newCatUrl.text.toString())
+            if (url == null) {
+                Toast.makeText(ctx,
+                    "Enter the category website URL once, e.g. facebook.com",
+                    Toast.LENGTH_LONG).show()
+                newCatUrl.requestFocus(); null
+            } else {
+                // Same website already a category? Reuse it — URL once.
+                val host = UrlPolicy.hostOf(url)
+                cats.firstOrNull {
+                    val d = UrlPolicy.domainOf(it.url)
+                    d != null && host != null && (host == d || host.endsWith(".$d"))
+                } ?: Store.addCategory(activity,
+                    newCatName.text.toString().trim()
+                        .ifBlank { host ?: "Category" },
+                    url, "Login-friendly")
+            }
+        }
+        if (cat == null) false
+        else createSpace(activity, cat, nameInput.text.toString().trim(),
+            viewMode, onChanged)
+    })
+    showSheetDialog(activity, dialog, root)
+    nameInput.requestFocus()
+}
+
+/** Rename a tab only — website, category and login untouched. */
+fun renameTabDialog(activity: Activity, acc: Account, onChanged: () -> Unit) {
+    val ctx = activity
+    val cat = Store.categoryFor(activity, acc)
+    val (dialog, root) = sheetShell(activity, "Rename tab",
+        "Only the tab name changes. It still opens " +
+            "${UrlPolicy.hostOf(acc.url.ifBlank { cat.url }) ?: cat.url} " +
+            "with its own separate login.")
+    root.addView(lockedSiteRow(ctx, cat))
+    root.addView(sectionLabel(ctx, "Tab name"))
+    val nameInput = sheetField(ctx, "Tab name", acc.name)
+    root.addView(nameInput)
+    root.addView(sheetActions(ctx, dialog, "Rename") {
+        val name = nameInput.text.toString().trim()
+        if (name.isBlank()) {
+            Toast.makeText(ctx, "Enter a tab name", Toast.LENGTH_SHORT).show()
+            false
+        } else {
+            Store.rename(activity, acc.slot, name)
+            Toast.makeText(ctx, "Tab renamed to $name",
+                Toast.LENGTH_SHORT).show()
+            onChanged(); true
+        }
+    })
+    showSheetDialog(activity, dialog, root)
+    nameInput.requestFocus()
+}
+
+/** Edit a tab: name + view only. The website belongs to the
+ *  category (entered once there); login/session never touched.
+ *  Legacy tabs keep their own stored URL. */
+fun renameAccountDialog(activity: Activity, acc: Account, onChanged: () -> Unit) {
+    val ctx = activity
+    val cat = Store.categoryFor(activity, acc)
+    var viewMode = acc.viewMode
+    val (dialog, root) = sheetShell(activity, "Edit tab",
+        "Name and view only. The website is set once on the " +
+            "${cat.name} category — edit the category to change it. " +
+            "This tab's login is never touched.")
+    root.addView(sectionLabel(ctx, "Website (from category)"))
+    root.addView(lockedSiteRow(ctx, cat))
+    root.addView(sectionLabel(ctx, "Tab name"))
+    val nameInput = sheetField(ctx, "Tab name", acc.name)
+    root.addView(nameInput)
+    root.addView(sectionLabel(ctx, "View for this tab"))
+    root.addView(viewChips(ctx, { viewMode }, { viewMode = it }))
+    root.addView(sheetActions(ctx, dialog, "Save") {
+        val name = nameInput.text.toString().trim()
+        if (name.isNotBlank()) Store.rename(activity, acc.slot, name)
+        Store.setViewMode(activity, acc.slot, viewMode)
+        Toast.makeText(ctx, "Tab saved", Toast.LENGTH_SHORT).show()
+        onChanged(); true
+    })
+    showSheetDialog(activity, dialog, root)
+    nameInput.requestFocus()
 }
 
 /** Password sheet for encrypted full backup (v2.2.7). Password is
@@ -586,61 +784,6 @@ fun backupPasswordSheet(activity: Activity, title: String, message: String,
     first.requestFocus()
 }
 
-fun addAccountDialog(activity: Activity, presetCat: Category? = null,
-                     onChanged: () -> Unit) {
-    if (Store.accounts(activity).size >= Store.MAX_ACCOUNTS) {
-        Toast.makeText(activity, "Maximum ${Store.MAX_ACCOUNTS} accounts", Toast.LENGTH_SHORT).show()
-        return
-    }
-    accountInputSheet(activity, "Add account",
-        "Enter any website URL. This account is a separate isolated " +
-            "browser that opens only that URL — sign in on the official " +
-            "page after opening it, and the login stays in this account.",
-        "", presetCat?.url ?: "", presetCat?.id, "Mobile", "Add account"
-    ) { name, url, catId, viewMode ->
-        val cat = Store.resolveCategoryForUrl(activity, url, catId)
-        if (cat == null) {
-            Toast.makeText(activity, "Enter a valid website URL",
-                Toast.LENGTH_LONG).show(); false
-        } else {
-            val acc = Store.add(activity,
-                name.ifBlank { UrlPolicy.hostOf(url) ?: "Account" },
-                cat.id, url, viewMode)
-            if (acc == null) {
-                Toast.makeText(activity, "Maximum ${Store.MAX_ACCOUNTS} accounts",
-                    Toast.LENGTH_SHORT).show(); false
-            } else {
-                Store.setAccountSite(activity, acc.slot, cat, url, viewMode)
-                Toast.makeText(activity,
-                    "${acc.name} added in ${cat.name} — tap it to sign in",
-                    Toast.LENGTH_SHORT).show()
-                onChanged(); true
-            }
-        }
-    }
-}
-
-fun renameAccountDialog(activity: Activity, acc: Account, onChanged: () -> Unit) {
-    val cat = Store.categoryFor(activity, acc)
-    accountInputSheet(activity, "Edit account",
-        "Name, URL, category and view. Changing these never touches " +
-            "this account's login or session.",
-        acc.name, acc.url.ifBlank { cat.url }, acc.catId, acc.viewMode, "Save"
-    ) { name, url, catId, viewMode ->
-        val resolved = Store.resolveCategoryForUrl(activity, url, catId)
-        if (resolved == null) {
-            Toast.makeText(activity, "Enter a valid website URL",
-                Toast.LENGTH_LONG).show(); false
-        } else {
-            if (name.isNotBlank()) Store.rename(activity, acc.slot, name)
-            Store.setAccountSite(activity, acc.slot, resolved, url, viewMode)
-            Toast.makeText(activity,
-                "Account saved in ${resolved.name}", Toast.LENGTH_SHORT).show()
-            onChanged(); true
-        }
-    }
-}
-
 /** Per-account Mobile/PC view picker (persisted on the account only). */
 fun viewModeDialog(activity: Activity, acc: Account, onChanged: () -> Unit) {
     showSheet(activity, "View · ${acc.name}",
@@ -661,7 +804,10 @@ fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: ()
     showSheet(activity, acc.name,
         "Separate browser tab · ${hostOf(activity, acc.slot)}",
         listOf(
-            SheetItem("Edit account", "Name, URL, category and view", Icon.EDIT) {
+            SheetItem("Rename tab", "Name only — login untouched", Icon.EDIT) {
+                renameTabDialog(activity, acc, onChanged)
+            },
+            SheetItem("Edit tab", "Name and view — website from category", Icon.GEAR) {
                 renameAccountDialog(activity, acc, onChanged)
             },
             SheetItem(if (acc.pinned) "Unpin tab" else "Pin tab",
