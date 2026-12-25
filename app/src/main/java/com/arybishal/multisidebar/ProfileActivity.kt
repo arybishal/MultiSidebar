@@ -198,8 +198,8 @@ abstract class ProfileActivity : Activity() {
         // Verified domain bar: the real host is always visible before login.
         val domainBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            background = rounded(this@ProfileActivity, 12,
-                Color.parseColor("#202A2E"))
+            background = rounded(this@ProfileActivity, 16,
+                Color.parseColor("#17181C"))
             setPadding(dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 7),
                 dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 7))
             layoutParams = LinearLayout.LayoutParams(
@@ -267,6 +267,33 @@ abstract class ProfileActivity : Activity() {
         }
         setupWebView(webView)
         content.addView(webView)
+        // Bottom toolbar (mockup v3): back / forward / reload / switch / menu.
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            background = rounded(this@ProfileActivity, 999, p.card, p.line)
+            elevation = dp(this@ProfileActivity, 3).toFloat()
+            setPadding(dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 4),
+                dp(this@ProfileActivity, 10), dp(this@ProfileActivity, 4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 6),
+                dp(this@ProfileActivity, 12), dp(this@ProfileActivity, 10)) }
+        }
+        fun barBtn(icon: Icon, desc: String, click: () -> Unit): View =
+            iconButton(this, icon, desc, p.ink, sizeDp = 48, onClick = click).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(this@ProfileActivity, 48), 1f) }
+        bottomBar.addView(barBtn(Icon.BACK, "Back") {
+            if (webView.canGoBack()) webView.goBack() })
+        bottomBar.addView(barBtn(Icon.FORWARD, "Forward") {
+            if (webView.canGoForward()) webView.goForward() })
+        bottomBar.addView(barBtn(Icon.RELOAD, "Reload") {
+            if (loading) webView.stopLoading() else webView.reload() })
+        bottomBar.addView(barBtn(Icon.GRID, "Switch space") {
+            showOverview(this, slot,
+                onPick = { acc -> if (acc.slot != slot) openProfile(this, acc.slot) },
+                onChanged = { refreshTabs() }) })
+        bottomBar.addView(barBtn(Icon.DOTS, "Menu") { showMenu() })
+        content.addView(bottomBar)
 
         // v2.2.5: no bottom account dock — it duplicated the top tab
         // strip and ate browser space. WebView (weight 1) now extends
@@ -418,7 +445,9 @@ abstract class ProfileActivity : Activity() {
         showSheet(this, Store.account(this, slot)?.name ?: "Account",
             "This space's browser · " + (webView.url?.let { Uri.parse(it).host }
                 ?: UrlPolicy.hostOf(category().url) ?: "") +
-                " · " + (if (Store.lastUrl(this, slot) != null) "Session saved" else "Not signed in yet") +
+                " · " + (Store.account(this, slot)?.let {
+                    if (it.lastActive > 0) "Opened " + relTimeLabel(it.lastActive)
+                    else "Not opened yet" } ?: "") +
                 " · Keep-Alive " + (if (Store.flag(this, "bgWatch")) "ON" else "OFF"),
             listOf(
                 SheetItem("All account browsers", "See every tab and its saved login", Icon.GRID) {

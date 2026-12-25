@@ -60,8 +60,8 @@ fun buildSidebar(
     header.addView(LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        addView(label(ctx, "Accounts", 20f, pal(ctx).ink, bold = true))
-        addView(label(ctx, "Each tab is a different Muse account", 12f, pal(ctx).sub)
+        addView(label(ctx, "Spaces", 20f, pal(ctx).ink, bold = true))
+        addView(label(ctx, "Each space is an isolated browser", 12f, pal(ctx).sub)
             .apply { setPadding(0, dp(ctx, 3), 0, 0) })
     })
     header.addView(iconButton(ctx, Icon.PLUS, "Add account", Color.WHITE, PURPLE) {
@@ -86,7 +86,7 @@ fun buildSidebar(
             setOnClickListener { haptic(this); onPick(acc) }
             setOnLongClickListener { accountMenu(activity, acc, activeSlot, onChanged); true }
         }
-        row.addView(avatarView(ctx, acc, 42))
+        row.addView(faviconTile(ctx, Store.categoryFor(ctx, acc), 42))
         val texts = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -98,11 +98,11 @@ fun buildSidebar(
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(ctx, 3), 0, 0)
         }
-        status.addView(statusDot(ctx, isConnected(ctx, acc)))
+        status.addView(statusDot(ctx, acc.lastActive > 0))
         status.addView(label(ctx,
-            if (active) "  Open now · ${hostOf(ctx, acc.slot)}"
-            else if (isConnected(ctx, acc)) "  Login saved · ${hostOf(ctx, acc.slot)}"
-            else "  Not signed in yet", 12f, pal(ctx).sub).apply { maxLines = 1 })
+            if (active) "  Open now · ${Store.categoryFor(ctx, acc).name}"
+            else "  ${Store.categoryFor(ctx, acc).name} · " +
+                if (acc.lastActive == 0L) "Not opened yet" else relTimeLabel(acc.lastActive), 12f, pal(ctx).sub).apply { maxLines = 1 })
         texts.addView(status)
         row.addView(texts)
         row.addView(iconButton(ctx, Icon.EDIT, "Rename ${acc.name}") {
@@ -120,11 +120,11 @@ fun buildSidebar(
         setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 16))
     }
     if (onOverview != null) {
-        footer.addView(actionButton(ctx, "All account browsers", false, Icon.GRID) { onOverview() }
+        footer.addView(actionButton(ctx, "Switch space", false, Icon.GRID) { onOverview() }
             .apply { layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
     }
-    footer.addView(actionButton(ctx, "Add account tab", true, Icon.PLUS) {
+    footer.addView(actionButton(ctx, "Add space", true, Icon.PLUS) {
         addAccountDialog(activity, onChanged)
     }.apply {
         layoutParams = LinearLayout.LayoutParams(
@@ -132,14 +132,14 @@ fun buildSidebar(
         ).apply { topMargin = dp(ctx, 10) }
     })
     footer.addView(label(ctx,
-        "Long-press a tab to rename, pin or remove. You sign in yourself " +
-            "on the official muse.ai page — this app never sees your password.",
+        "Long-press a space to rename, pin or remove. You sign in yourself " +
+            "on the official website — this app never sees your password.",
         12f, pal(ctx).sub).apply { setPadding(dp(ctx, 4), dp(ctx, 12), dp(ctx, 4), 0) })
     root.addView(footer)
     return root
 }
 
-/** All-spaces overview grid. */
+/** Switch-space sheet: search + 2-col space grid (mockup v3). */
 fun showOverview(
     activity: Activity, activeSlot: Int,
     onPick: (Account) -> Unit, onChanged: () -> Unit
@@ -156,92 +156,77 @@ fun showOverview(
     head.addView(LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        addView(label(ctx, "All account browsers", 20f, pal(ctx).ink, bold = true))
-        addView(label(ctx, "Tap a card to open — every tab stays logged in", 12f, pal(ctx).sub)
-            .apply { setPadding(0, dp(ctx, 3), 0, 0) })
+        addView(label(ctx, "Switch space", 20f, pal(ctx).ink, bold = true))
+        addView(label(ctx, "Isolated login in every space. Dot = recently opened.",
+            12f, pal(ctx).sub).apply { setPadding(0, dp(ctx, 3), 0, 0) })
     })
-    head.addView(iconButton(ctx, Icon.CLOSE, "Close overview") { dialog.dismiss() })
+    head.addView(iconButton(ctx, Icon.CLOSE, "Close switch space") { dialog.dismiss() })
     root.addView(head)
-
-    val grid = GridLayout(ctx).apply { columnCount = 2; setPadding(0, dp(ctx, 16), 0, 0) }
-    val cardW = (ctx.resources.displayMetrics.widthPixels - dp(ctx, 16 * 2 + 12)) / 2
-    for (acc in Store.accounts(ctx)) {
-        val active = acc.slot == activeSlot
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = if (active) gradient(ctx, 20) else cardBg(ctx, 20)
-            elevation = dp(ctx, 2).toFloat()
-            setPadding(dp(ctx, 14), dp(ctx, 14), dp(ctx, 14), dp(ctx, 14))
-            layoutParams = GridLayout.LayoutParams().apply {
-                width = cardW; height = ViewGroup.LayoutParams.WRAP_CONTENT
-                setMargins(0, 0, dp(ctx, 12), dp(ctx, 12))
+    val grid = GridLayout(ctx).apply { columnCount = 2; setPadding(0, dp(ctx, 14), 0, 0) }
+    fun render(q: String) {
+        grid.removeAllViews()
+        val cardW = (ctx.resources.displayMetrics.widthPixels - dp(ctx, 16 * 2 + 12)) / 2
+        val shown = Store.accounts(ctx).filter {
+            q.isBlank() || it.name.contains(q, true) ||
+                Store.categoryFor(ctx, it).name.contains(q, true)
+        }
+        for (acc in shown) {
+            val active = acc.slot == activeSlot
+            val cat = Store.categoryFor(ctx, acc)
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = if (active) rounded(ctx, 16, Color.parseColor("#ECECFB"), PURPLE)
+                             else cardBg(ctx, 16)
+                elevation = dp(ctx, 1).toFloat()
+                setPadding(dp(ctx, 14), dp(ctx, 14), dp(ctx, 14), dp(ctx, 14))
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = cardW; height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    setMargins(0, 0, dp(ctx, 12), dp(ctx, 12))
+                }
+                pressable(this)
+                setOnClickListener { dialog.dismiss(); onPick(acc) }
+                setOnLongClickListener {
+                    accountMenu(activity, acc, activeSlot) {
+                        dialog.dismiss(); onChanged()
+                        showOverview(activity, activeSlot, onPick, onChanged)
+                    }; true
+                }
             }
-            pressable(this)
-            setOnClickListener { dialog.dismiss(); onPick(acc) }
-            setOnLongClickListener {
-                accountMenu(activity, acc, activeSlot) {
-                    dialog.dismiss(); onChanged()
-                    showOverview(activity, activeSlot, onPick, onChanged)
-                }; true
+            val topRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             }
+            topRow.addView(faviconTile(ctx, cat, 40))
+            topRow.addView(View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+            topRow.addView(statusDot(ctx, acc.lastActive > 0))
+            card.addView(topRow)
+            card.addView(label(ctx, acc.name + if (acc.pinned) " · pinned" else "",
+                15f, pal(ctx).ink, medium = true)
+                .apply { setPadding(0, dp(ctx, 10), 0, 0); maxLines = 1 })
+            card.addView(label(ctx, cat.name + " · " +
+                if (active) "Open now" else relTimeLabel(acc.lastActive),
+                12f, pal(ctx).sub).apply { setPadding(0, dp(ctx, 3), 0, 0); maxLines = 1 })
+            grid.addView(card)
         }
-        val topRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        }
-        topRow.addView(avatarView(ctx, acc, 40, inverted = active))
-        topRow.addView(View(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
-        topRow.addView(iconButton(ctx, Icon.EDIT, "Rename ${acc.name}",
-            if (active) Color.WHITE else PURPLE) {
-            renameAccountDialog(activity, acc) {
-                dialog.dismiss(); onChanged()
-                showOverview(activity, activeSlot, onPick, onChanged)
-            }
-        })
-        card.addView(topRow)
-        card.addView(label(ctx, acc.name + if (acc.pinned) " · pinned" else "", 15f,
-            if (active) Color.WHITE else pal(ctx).ink, medium = true)
-            .apply { setPadding(0, dp(ctx, 10), 0, 0); maxLines = 1 })
-        val st = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(ctx, 5), 0, 0)
-        }
-        st.addView(statusDot(ctx, isConnected(ctx, acc), if (active) Color.WHITE else GREEN))
-        st.addView(label(ctx,
-            if (active) "  Open now" else if (isConnected(ctx, acc)) "  Login saved" else "  Not signed in",
-            12f, if (active) Color.WHITE else pal(ctx).sub))
-        card.addView(st)
-        val host = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(ctx, 3), 0, 0)
-        }
-        host.addView(iconView(ctx, Icon.LOCK, if (active) Color.WHITE else pal(ctx).sub, 13))
-        host.addView(label(ctx, "  " + hostOf(ctx, acc.slot), 12f,
-            if (active) Color.WHITE else pal(ctx).sub).apply { maxLines = 1 })
-        card.addView(host)
-        grid.addView(card)
+        if (shown.isEmpty()) grid.addView(label(ctx, "No spaces match.",
+            13f, pal(ctx).sub))
     }
-    val addCard = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-        background = rounded(ctx, 20, pal(ctx).card, pal(ctx).line)
-        setPadding(dp(ctx, 14), dp(ctx, 22), dp(ctx, 14), dp(ctx, 22))
-        layoutParams = GridLayout.LayoutParams().apply {
-            width = cardW; height = ViewGroup.LayoutParams.WRAP_CONTENT
-            setMargins(0, 0, dp(ctx, 12), dp(ctx, 12))
-        }
-        pressable(this)
-        setOnClickListener {
-            addAccountDialog(activity) {
-                dialog.dismiss(); onChanged()
-                showOverview(activity, activeSlot, onPick, onChanged)
-            }
-        }
-    }
-    addCard.addView(iconView(ctx, Icon.PLUS, PURPLE, 26))
-    addCard.addView(label(ctx, "Add account", 13f, pal(ctx).ink, medium = true)
-        .apply { setPadding(0, dp(ctx, 8), 0, 0) })
-    grid.addView(addCard)
+    root.addView(EditText(ctx).apply {
+        hint = "Search spaces..."; textSize = 14f; maxLines = 1
+        setTextColor(pal(ctx).ink); setHintTextColor(pal(ctx).sub)
+        background = rounded(ctx, 999, pal(ctx).card, pal(ctx).line)
+        setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 12))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(ctx, 12) }
+        addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) {
+                render(e?.toString()?.trim() ?: "") }
+            override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+            override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+        })
+    })
+    render("")
     root.addView(ScrollView(ctx).apply { addView(grid); isVerticalScrollBarEnabled = false })
     dialog.setContentView(root)
     dialog.show()

@@ -26,29 +26,28 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-// ---- Design system v2.2 — Option 6 lock (user-approved prototype) ----
-// Light lavender background, white 20dp cards, purple-to-blue gradient
-// primaries, pastel circle icons, green connected status. Black theme is
-// the same layout on dark surfaces; Lavender is the default lock.
-val INK: Int = Color.parseColor("#16142E")
-val INK2: Int = Color.parseColor("#35324F")
-val GRAY: Int = Color.parseColor("#6E6C82")
-val FAINT: Int = Color.parseColor("#ECEAF6")
-val BORDER: Int = Color.parseColor("#E6E9F2")
-val HAIRLINE: Int = Color.parseColor("#E9E7F3")
-val LAV_BG: Int = Color.parseColor("#F6F7FB")
-val PURPLE: Int = Color.parseColor("#0E7C86") // solid teal primary (v3.0.2, no gradients)
-val BLUE: Int = Color.parseColor("#0E7C86")
-val GREEN: Int = Color.parseColor("#0E9F6E")
-val GREEN_BG: Int = Color.parseColor("#DDF3E8")
+// ---- Design system v3.2 redesign (Boss-approved mockup v3) ----
+// Warm white #FAFAF8, ink #17181C, solid indigo #5B5BD6 accent.
+// No gradients anywhere; category colours only as small dots/tiles.
+val INK: Int = Color.parseColor("#17181C")
+val INK2: Int = Color.parseColor("#2B2C31")
+val GRAY: Int = Color.parseColor("#64676E")
+val FAINT: Int = Color.parseColor("#ECECFB")
+val BORDER: Int = Color.parseColor("#ECECE8")
+val HAIRLINE: Int = Color.parseColor("#ECECE8")
+val LAV_BG: Int = Color.parseColor("#FAFAF8")
+val PURPLE: Int = Color.parseColor("#5B5BD6") // solid indigo primary
+val BLUE: Int = Color.parseColor("#5B5BD6")
+val GREEN: Int = Color.parseColor("#1F9D66")
+val GREEN_BG: Int = Color.parseColor("#E2F4EA")
 val PASTELS = intArrayOf(
-    Color.parseColor("#E4DEFB"), Color.parseColor("#DCE9FD"),
-    Color.parseColor("#D8F2E4"), Color.parseColor("#FBE3EE"),
-    Color.parseColor("#FFF0D6"), Color.parseColor("#DDF3E8"))
+    Color.parseColor("#ECECFB"), Color.parseColor("#E8EEF9"),
+    Color.parseColor("#E2F4EA"), Color.parseColor("#F9E8EC"),
+    Color.parseColor("#F7EEDD"), Color.parseColor("#E6F2F0"))
 val PASTEL_INKS = intArrayOf(
-    Color.parseColor("#6D4BD8"), Color.parseColor("#2F6BFF"),
-    Color.parseColor("#0E9F6E"), Color.parseColor("#C2437E"),
-    Color.parseColor("#B97A0B"), Color.parseColor("#0E9F6E"))
+    Color.parseColor("#5B5BD6"), Color.parseColor("#2F6BFF"),
+    Color.parseColor("#1F9D66"), Color.parseColor("#C2437E"),
+    Color.parseColor("#9A6A0B"), Color.parseColor("#0E7C86"))
 
 data class Pal(val bg: Int, val card: Int, val ink: Int, val sub: Int,
                val line: Int, val lav: Int, val dark: Boolean)
@@ -60,9 +59,9 @@ fun pal(ctx: Context): Pal {
             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         else -> false
     }
-    return if (dark) Pal(Color.parseColor("#12101F"), Color.parseColor("#1E1B33"),
-        Color.WHITE, Color.parseColor("#B9B6CC"), Color.parseColor("#332F52"),
-        Color.parseColor("#2A2547"), true)
+    return if (dark) Pal(Color.parseColor("#131316"), Color.parseColor("#1E1E22"),
+        Color.WHITE, Color.parseColor("#B8B8BE"), Color.parseColor("#2E2E33"),
+        Color.parseColor("#26264A"), true)
     else Pal(LAV_BG, Color.WHITE, INK, GRAY, BORDER, FAINT, false)
 }
 
@@ -76,10 +75,10 @@ fun rounded(ctx: Context, radiusDp: Int, fill: Int, stroke: Int? = null): Gradie
     }
 
 fun gradient(ctx: Context, radiusDp: Int): GradientDrawable =
-    rounded(ctx, radiusDp, Color.parseColor("#0E7C86")) // solid teal, gradients killed
+    rounded(ctx, radiusDp, Color.parseColor("#5B5BD6")) // solid indigo, no gradients
 
-fun cardBg(ctx: Context, radius: Int = 20, fill: Int = pal(ctx).card): RippleDrawable =
-    RippleDrawable(ColorStateList.valueOf(Color.parseColor("#1A0E7C86")),
+fun cardBg(ctx: Context, radius: Int = 16, fill: Int = pal(ctx).card): RippleDrawable =
+    RippleDrawable(ColorStateList.valueOf(Color.parseColor("#1A5B5BD6")),
         rounded(ctx, radius, fill, pal(ctx).line), rounded(ctx, radius, Color.WHITE))
 
 fun pressable(v: View) {
@@ -273,7 +272,8 @@ enum class Icon {
     DOTS, BACK, FORWARD, RELOAD, LOCK, CHECK, MENU, CLOSE, CHEVRON, EDIT,
     PIN, TRASH, COPY, SHARE, CLOCK, BELL, SHIELD, DOWNLOAD, UPLOAD, TEXT,
     EYE, REFRESH, LOGO, TIMER, BOOK, KEY, MOON, INFO, STAR, PAUSE, PLAY,
-    UP, DOWN, HEART, GLOBE, FOLDER, ARCHIVE
+    UP, DOWN, HEART, GLOBE, FOLDER, ARCHIVE, IMAGE, VIDEO, WRITING,
+    CODE, BUSINESS, JOB, SPACES
 }
 
 class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
@@ -368,6 +368,23 @@ class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
             Icon.DOWN -> path(5f,9.5f,12f,16f,19f,9.5f)
             Icon.HEART -> path(12f,20f,4.5f,13f,6f,6.5f,12f,8.5f,18f,6.5f,19.5f,13f, close = true)
             Icon.GLOBE -> { circle(12f,12f,8.5f); arc(8f,3.5f,8f,17f,90f,180f); arc(8f,3.5f,8f,17f,270f,180f); line(3.5f,12f,20.5f,12f) }
+            // Material-style glyphs for Library folders / Spaces nav.
+            Icon.IMAGE -> { rect(3.5f,5f,17f,14f,2.5f); circle(8.5f,10f,1.6f)
+                path(4f,17.5f,9.5f,12.5f,13f,15.5f,16f,13f,20f,17.5f) }
+            Icon.VIDEO -> { rect(3f,5.5f,18f,13f,2.5f)
+                val vp = Path(); vp.moveTo(10f*u,9f*u); vp.lineTo(16f*u,12f*u)
+                vp.lineTo(10f*u,15f*u); vp.close(); c.drawPath(vp, fill) }
+            Icon.WRITING -> { path(15.5f,4.5f,19.5f,8.5f,9f,19f,4.5f,19.5f,5f,15f, close = true)
+                line(13.5f,6.5f,17.5f,10.5f) }
+            Icon.CODE -> { path(8.5f,7f,4f,12f,8.5f,17f); path(15.5f,7f,20f,12f,15.5f,17f)
+                line(13.5f,5f,10.5f,19f) }
+            Icon.BUSINESS -> { path(4.5f,10f,5.5f,4.5f,18.5f,4.5f,19.5f,10f)
+                arc(4.5f,7f,5f,5f,0f,180f); arc(9.5f,7f,5f,5f,0f,180f); arc(14.5f,7f,5f,5f,0f,180f)
+                path(6f,12.5f,6f,20f,18f,20f,18f,12.5f); rect(10f,15f,4f,5f,0.5f) }
+            Icon.JOB -> { rect(3.5f,8f,17f,11.5f,2.5f)
+                path(9f,8f,9f,5.5f,15f,5.5f,15f,8f); line(3.5f,13f,20.5f,13f)
+                rect(10.2f,11.8f,3.6f,2.6f,0.6f) }
+            Icon.SPACES -> { circle(8.5f,12f,4.8f); circle(15.5f,12f,4.8f) }
         }
     }
 }
@@ -382,7 +399,7 @@ fun iconButton(ctx: Context, icon: Icon, desc: String, tint: Int = pal(ctx).ink,
         layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
         contentDescription = desc
         background = RippleDrawable(
-            ColorStateList.valueOf(Color.parseColor("#266D4BD8")),
+            ColorStateList.valueOf(Color.parseColor("#265B5BD6")),
             if (bgFill != null) GradientDrawable().apply {
                 shape = GradientDrawable.OVAL; setColor(bgFill)
             } else null,
@@ -482,19 +499,16 @@ fun avatarView(ctx: Context, account: Account, sizeDp: Int = 52,
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
     })
-    if (Store.lastUrl(ctx, account.slot) != null) {
-        val badge = FrameLayout(ctx).apply {
+    // Dot = recently opened (last used) only; never a sign-in claim.
+    if (account.lastActive > 0) {
+        box.addView(View(ctx).apply {
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(BLUE)
+                shape = GradientDrawable.OVAL; setColor(GREEN)
                 setStroke(dp(ctx, 2), Color.WHITE)
             }
             layoutParams = FrameLayout.LayoutParams(
-                dp(ctx, 18), dp(ctx, 18), Gravity.BOTTOM or Gravity.END)
-        }
-        badge.addView(iconView(ctx, Icon.CHECK, Color.WHITE, 11).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(ctx, 11), dp(ctx, 11), Gravity.CENTER)
+                dp(ctx, 12), dp(ctx, 12), Gravity.BOTTOM or Gravity.END)
         })
-        box.addView(badge)
     }
     return box
 }
@@ -502,8 +516,7 @@ fun avatarView(ctx: Context, account: Account, sizeDp: Int = 52,
 fun statusDot(ctx: Context, on: Boolean, onColor: Int = GREEN): View = View(ctx).apply {
     background = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
-        if (on) setColor(onColor)
-        else { setColor(Color.TRANSPARENT); setStroke(dp(ctx, 1), pal(ctx).sub) }
+        setColor(if (on) onColor else Color.parseColor("#C9C9C4"))
     }
     layoutParams = LinearLayout.LayoutParams(dp(ctx, 8), dp(ctx, 8))
 }
@@ -545,7 +558,7 @@ class SwitchView(ctx: Context, initial: Boolean, private val onChange: (Boolean)
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (checked) Color.parseColor("#0E7C86") else Color.parseColor("#C9CED6")
+            color = if (checked) Color.parseColor("#5B5BD6") else Color.parseColor("#C9CED6")
         }
         c.drawRoundRect(RectF(0f, h * 0.12f, w, h * 0.88f), h / 2, h / 2, track)
         val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -567,10 +580,10 @@ fun actionButton(ctx: Context, text: String, filled: Boolean = false,
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
         background = RippleDrawable(
             ColorStateList.valueOf(Color.parseColor(if (filled) "#33FFFFFF" else "#1A6D4BD8")),
-            if (filled) gradient(ctx, 16) else rounded(ctx, 16, p.card, p.line),
-            rounded(ctx, 16, Color.WHITE))
+            if (filled) gradient(ctx, 999) else rounded(ctx, 999, p.card, p.line),
+            rounded(ctx, 999, Color.WHITE))
         setPadding(dp(ctx, 16), dp(ctx, 13), dp(ctx, 16), dp(ctx, 13))
-        minimumHeight = dp(ctx, 50)
+        minimumHeight = dp(ctx, 48)
         pressable(this)
         setOnClickListener { haptic(this); onClick() }
     }
@@ -616,4 +629,44 @@ private fun slideInInner(v: View, ctx: Context) {
             .setStartDelay((i * 22).toLong())
             .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
+}
+
+/** Relative last-used label (never a sign-in claim). */
+fun relTimeLabel(ts: Long): String {
+    if (ts == 0L) return "Never"
+    val mins = (System.currentTimeMillis() - ts) / 60000
+    return when {
+        mins < 1 -> "Just now"; mins < 60 -> "${mins}m ago"
+        mins < 1440 -> "${mins / 60}h ago"
+        mins < 2880 -> "Yesterday"; else -> "${mins / 1440} days ago"
+    }
+}
+
+/** Website favicon tile; letter tile only as fallback until loaded. */
+fun faviconTile(ctx: Context, cat: Category, size: Int = 46): View {
+    val box = FrameLayout(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, size), dp(ctx, size))
+    }
+    box.addView(FrameLayout(ctx).apply {
+        background = rounded(ctx, 12, cat.color)
+        layoutParams = FrameLayout.LayoutParams(dp(ctx, size), dp(ctx, size))
+        addView(label(ctx, cat.name.trim().firstOrNull()?.uppercase() ?: "?",
+            size * 0.42f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        })
+    })
+    val host = UrlPolicy.hostOf(cat.url) ?: return box
+    val img = android.widget.ImageView(ctx).apply {
+        layoutParams = FrameLayout.LayoutParams(dp(ctx, size), dp(ctx, size))
+        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+        visibility = View.GONE
+    }
+    box.addView(img)
+    Favicon.load(ctx, host) { bmp ->
+        if (bmp != null) { img.setImageBitmap(bmp); img.visibility = View.VISIBLE }
+    }
+    return box
 }
