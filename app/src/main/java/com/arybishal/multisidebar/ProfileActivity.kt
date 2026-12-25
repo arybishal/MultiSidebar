@@ -126,6 +126,10 @@ abstract class ProfileActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermission: PermissionRequest? = null
 
+    // v3.3.1: DM download completion -> record file WITH uri in the
+    // Media Library index (also registered in MainActivity).
+    private var downloadReceiver: BroadcastReceiver? = null
+
     private val clearReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getIntExtra("slot", -1) == slot) clearAndClose()
@@ -279,6 +283,7 @@ abstract class ProfileActivity : Activity() {
             releaseReceiver, IntentFilter(Store.ACTION_RELEASE_PROFILE),
             Context.RECEIVER_NOT_EXPORTED
         )
+        downloadReceiver = Media.registerDownloadReceiver(this)
         buildUi(account)
         // Startup deferral: update check after first frame / page start.
         perfHandler.postDelayed({
@@ -1187,11 +1192,15 @@ abstract class ProfileActivity : Activity() {
                     if (!ua.isNullOrBlank()) addRequestHeader("User-Agent", ua)
                 } catch (e: Exception) {}
             }
-            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager)
-                .enqueue(request)
+            val downloadId =
+                (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager)
+                    .enqueue(request)
             toastDl("Downloading $name to Downloads/MultiSidebar…")
-            Media.recordSource(this, name, account()?.name ?: "Space",
-                "downloaded", null, mimeType, 0)
+            // Pending index record with the DM id; completion receiver
+            // (or Library's DM backfill) records the finished file
+            // WITH uri so it always lists in Library (v3.3.1).
+            Media.recordPendingDownload(this, downloadId, name,
+                account()?.name ?: "Space", mimeType)
         } catch (e: Exception) {
             toastDl("Download failed to start: ${e.message ?: "error"}", true)
         }
@@ -1337,8 +1346,14 @@ abstract class ProfileActivity : Activity() {
                 }
             }
             toastDl("Saved to Downloads/MultiSidebar/${s.name}", true)
+            val savedUri = s.uri ?: s.file?.let { f ->
+                try {
+                    FileProvider.getUriForFile(this,
+                        "com.arybishal.multisidebar.fileprovider", f)
+                } catch (e: Exception) { Uri.fromFile(f) }
+            }
             Media.recordSource(this, s.name, account()?.name ?: "Space",
-                "downloaded", s.uri?.toString(), s.mime, s.written)
+                "downloaded", savedUri?.toString(), s.mime, s.written)
         } catch (e: Exception) {
             cleanupSessionOutput(s)
             toastDl("Download failed: ${e.message ?: "error"}", true)
@@ -1606,6 +1621,8 @@ abstract class ProfileActivity : Activity() {
     override fun onDestroy() {
         try { unregisterReceiver(clearReceiver) } catch (e: Exception) { }
         try { unregisterReceiver(releaseReceiver) } catch (e: Exception) { }
+        try { downloadReceiver?.let { unregisterReceiver(it) } }
+        catch (e: Exception) { }
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }

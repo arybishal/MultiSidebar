@@ -226,7 +226,8 @@ class HomeUi(private val act: Activity) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> startY = ev.y
                 MotionEvent.ACTION_UP -> {
-                    if ((screen == "Home" || screen == "Accounts") &&
+                    if ((screen == "Home" || screen == "Accounts" ||
+                            screen == "Library") &&
                         sc.scrollY == 0 && ev.y - startY > dp(act, 110)) {
                         haptic(v); refresh()
                         Toast.makeText(act, "Refreshed", Toast.LENGTH_SHORT).show()
@@ -1858,13 +1859,20 @@ class HomeUi(private val act: Activity) {
         loadMedia()
     }
 
-    /** Async MediaStore/folder query off UI thread; refresh on open. */
+    private var mediaLoadGen = 0
+
+    /** Async media-index query off UI thread. Called on every Library
+     *  render — tab switch, pull-to-refresh, and MainActivity onResume
+     *  refresh after returning from a space — so a just-finished
+     *  download/upload always appears. A load generation stops a
+     *  stale (empty) result overwriting a newer one. */
     private fun loadMedia() {
-        val gen = ++mediaGen
+        val gen = ++mediaLoadGen
         Thread {
             val items = try { Media.query(act) } catch (e: Exception) { emptyList() }
             searchHandler.post {
-                if (screen == "Library" && libTab != "Prompts") {
+                if (gen == mediaLoadGen && screen == "Library" &&
+                    libTab != "Prompts") {
                     mediaItems = items; mediaLoaded = true
                     renderMedia()
                 }
@@ -2035,7 +2043,8 @@ class HomeUi(private val act: Activity) {
                 SheetItem("Open", "Preview with your usual app", Icon.FORWARD) {
                     try {
                         act.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(e.uri, e.mime ?: "*/*")
+                            setDataAndType(Media.shareableUri(act, e),
+                                e.mime ?: "*/*")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         })
                     } catch (ex: Exception) {
@@ -2048,7 +2057,8 @@ class HomeUi(private val act: Activity) {
                         act.startActivity(Intent.createChooser(
                             Intent(Intent.ACTION_SEND).apply {
                                 type = e.mime ?: "*/*"
-                                putExtra(Intent.EXTRA_STREAM, e.uri)
+                                putExtra(Intent.EXTRA_STREAM,
+                                    Media.shareableUri(act, e))
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }, "Share ${e.name}"))
                     } catch (ex: Exception) {

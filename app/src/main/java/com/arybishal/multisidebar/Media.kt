@@ -1,6 +1,10 @@
 package com.arybishal.multisidebar
 
+import android.app.DownloadManager
 import android.app.RecoverableSecurityException
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -36,7 +40,7 @@ object Media {
         val uri: Uri, val name: String, val mime: String?,
         val size: Long, val dateMs: Long, val kind: String, // downloaded|uploaded
         val path: String, var sourceSpace: String? = null,
-        val legacyFile: File? = null
+        val legacyFile: File? = null, var downloadId: Long? = null
     ) {
         val isVideo get() = mime?.startsWith("video/") == true
         val isImage get() = mime?.startsWith("image/") == true
@@ -76,71 +80,332 @@ object Media {
         } catch (e: Exception) {}
     }
 
-    /** Remember which space a download/upload came from. */
+    /** Remember which space a download/upload came from. The app's own
+     *  media.json index is authoritative for Library (v3.3.1): completed
+     *  downloads/uploads are recorded WITH their uri so they list even
+     *  when MediaStore/scoped-storage queries cannot see the file. */
     fun recordSource(ctx: Context, name: String, space: String,
                      kind: String, uri: String? = null,
-                     mime: String? = null, size: Long = 0) {
+                     mime: String? = null, size: Long = 0,
+                     downloadId: Long? = null) {
+        val appCtx = ctx.applicationContext
+        pool.execute {
+            synchronized(this) {
+                try {
+                    val arr = readRecords(appCtx)
+                    arr.put(JSONObject().apply {
+                        put("name", name); put("space", space); put("kind", kind)
+                        put("date", System.currentTimeMillis())
+                        uri?.let { put("uri", it) }
+                        mime?.let { put("mime", it) }
+                        put("size", size)
+                        downloadId?.let { put("downloadId", it) }
+                    })
+                    writeRecords(appCtx, arr)
+                } catch (e: Exception) {}
+            }
+        }
+    }
+
+    /** At DownloadManager enqueue: remember id+space as pending, so the
+     *  completion receiver (or the DM backfill in query) can record the
+     *  finished file with its uri even if this process dies meanwhile. */
+    fun recordPendingDownload(ctx: Context, downloadId: Long, name: String,
+                              space: String, mime: String?) {
+        val appCtx = ctx.applicationContext
+        pool.execute {
+            synchronized(this) {
+                try {
+                    val arr = readRecords(appCtx)
+                    arr.put(JSONObject().apply {
+                        put("name", name); put("space", space)
+                        put("kind", "downloaded")
+                        put("date", System.currentTimeMillis())
+                        mime?.let { put("mime", it) }
+                        put("size", 0); put("downloadId", downloadId)
+                        put("pending", true)
+                        put("path", "Download/MultiSidebar/$name")
+                    })
+                    writeRecords(appCtx, arr)
+                } catch (e: Exception) {}
+            }
+        }
+    }
+
+    /** ACTION_DOWNLOAD_COMPLETE: resolve the finished DM download and
+     *  record it WITH uri/name/mime/size/space, replacing its pending
+     *  record. Safe to call for ids that are not ours / not successful. */
+    fun recordDownloadComplete(ctx: Context, downloadId: Long) {
+        val appCtx = ctx.applicationContext
         pool.execute {
             try {
-                val arr = readRecords(ctx)
-                arr.put(JSONObject().apply {
-                    put("name", name); put("space", space); put("kind", kind)
-                    put("date", System.currentTimeMillis())
-                    uri?.let { put("uri", it) }
-                    mime?.let { put("mime", it) }
-                    put("size", size)
-                })
-                writeRecords(ctx, arr)
-            } catch (e: Exception) {}
+                val e = dmEntry(appCtx, downloadId) ?: return@execute
+                synchronized(this) {
+                    val arr = readRecords(appCtx)
+                    var space: String? = null
+                    val out = JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        if (o.optLong("downloadId", -1) == downloadId) {
+                            if (space == null)
+                                space = o.optString("space").ifBlank { null }
+                            continue // replaced by completed record below
+                        }
+                        out.put(o)
+                    }
+                    out.put(JSONObject().apply {
+                        put("name", e.name)
+                        put("space", space ?: e.sourceSpace ?: "Space")
+                        put("kind", "downloaded")
+                        put("date", if (e.dateMs > 0) e.dateMs
+                            else System.currentTimeMillis())
+                        put("uri", e.uri.toString())
+                        e.mime?.let { put("mime", it) }
+                        put("size", e.size); put("downloadId", downloadId)
+                        put("path", e.path)
+                    })
+                    writeRecords(appCtx, out)
+                }
+            } catch (ex: Exception) {}
         }
+    }
+
+    /** Receiver for DM completion; register in Main + Profile activities.
+     *  System broadcast: RECEIVER_EXPORTED on API 33+ (target 35). */
+    fun downloadCompleteReceiver(): BroadcastReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val id = intent.getLongExtra(
+                    DownloadManager.EXTRA_DOWNLOAD_ID, -1)
+                if (id >= 0) recordDownloadComplete(context, id)
+            }
+        }
+
+    fun registerDownloadReceiver(ctx: Context): BroadcastReceiver? = try {
+        val r = downloadCompleteReceiver()
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= 33)
+            ctx.registerReceiver(r, filter, Context.RECEIVER_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag")
+            ctx.registerReceiver(r, filter)
+        r
+    } catch (e: Exception) { null }
+
+    /** One successful DM download as an Entry, or null when it is not a
+     *  completed MultiSidebar download. DM only returns this app's own
+     *  downloads, so no broad media permission is involved. */
+    private fun dmEntry(ctx: Context, onlyId: Long? = null): Entry? =
+        dmEntries(ctx, onlyId).firstOrNull()
+
+    private fun dmEntries(ctx: Context, onlyId: Long? = null): List<Entry> {
+        val out = mutableListOf<Entry>()
+        try {
+            val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE)
+                as DownloadManager
+            val q = DownloadManager.Query()
+                .setFilterByStatus(DownloadManager.STATUS_SUCCESSFUL)
+            if (onlyId != null) q.setFilterById(onlyId)
+            dm.query(q)?.use { c ->
+                val idI = c.getColumnIndex(DownloadManager.COLUMN_ID)
+                val titleI = c.getColumnIndex(DownloadManager.COLUMN_TITLE)
+                val fileI = c.getColumnIndex(
+                    DownloadManager.COLUMN_LOCAL_FILENAME)
+                val uriI = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                val mimeI = c.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
+                val sizeI = c.getColumnIndex(
+                    DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                val dateI = c.getColumnIndex(
+                    DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)
+                while (c.moveToNext()) {
+                    val localName = if (fileI >= 0) c.getString(fileI) else null
+                    val localUri = if (uriI >= 0) c.getString(uriI) else null
+                    val probe = (localName ?: "") + " " + (localUri ?: "")
+                    // Only our dedicated folder (also matches the
+                    // already-downloaded v3.3.0 file: backfill).
+                    if (!probe.contains("/Download/MultiSidebar/") &&
+                        !probe.contains("Download%2FMultiSidebar") &&
+                        !probe.contains("/MultiSidebar/")) continue
+                    val id = if (idI >= 0) c.getLong(idI) else -1
+                    val name = localName?.substringAfterLast('/')
+                        ?.takeIf { it.isNotBlank() }
+                        ?: (if (titleI >= 0) c.getString(titleI) else null)
+                        ?: continue
+                    val mime = (if (mimeI >= 0) c.getString(mimeI) else null)
+                        ?.takeIf { it.isNotBlank() } ?: mimeForName(name)
+                    val size = if (sizeI >= 0) c.getLong(sizeI) else 0
+                    val date = if (dateI >= 0) c.getLong(dateI) else 0
+                    // Prefer DM's content uri (readable by this app);
+                    // fall back to the local file uri + FileProvider.
+                    var uri: Uri? = null
+                    var legacy: File? = null
+                    if (id >= 0) uri = try { dm.getUriForDownloadedFile(id) }
+                                      catch (e: Exception) { null }
+                    if (uri == null && !localUri.isNullOrBlank())
+                        uri = try { Uri.parse(localUri) }
+                              catch (e: Exception) { null }
+                    val filePath = localName?.takeIf { it.startsWith("/") }
+                        ?: uri?.takeIf { it.scheme == "file" }?.path
+                    if (filePath != null) {
+                        legacy = File(filePath)
+                        if (uri == null || uri.scheme == "file") {
+                            uri = try {
+                                FileProvider.getUriForFile(ctx,
+                                    "com.arybishal.multisidebar.fileprovider",
+                                    legacy)
+                            } catch (e: Exception) { uri ?: Uri.fromFile(legacy) }
+                        }
+                    }
+                    if (uri == null) continue
+                    out.add(Entry(uri, name, mime, size, date, "downloaded",
+                        "Download/MultiSidebar/$name",
+                        legacyFile = legacy,
+                        downloadId = if (id >= 0) id else null))
+                }
+            }
+        } catch (e: Exception) {}
+        return out
     }
 
     // ---------- query ----------
     /** All completed MultiSidebar downloads + uploads, newest first.
-     *  Call off the UI thread. */
+     *  Call off the UI thread. v3.3.1: the app's own index is
+     *  authoritative — DownloadManager backfill + media.json records
+     *  WITH uri surface files that MediaStore/scoped-storage queries
+     *  cannot see (DM downloads are owned by the download provider).
+     *  No broad READ_MEDIA permission is requested. */
     fun query(ctx: Context): List<Entry> {
         val byKey = LinkedHashMap<String, Entry>()
-        // 1) MediaStore Downloads collection (API 29+): the new download
-        //    system and upload copies land here.
-        if (Build.VERSION.SDK_INT >= 29) {
-            try {
-                val collection = MediaStore.Downloads.getContentUri(
-                    MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                val proj = arrayOf(
-                    MediaStore.Downloads._ID,
-                    MediaStore.Downloads.DISPLAY_NAME,
-                    MediaStore.Downloads.MIME_TYPE,
-                    MediaStore.Downloads.SIZE,
-                    MediaStore.Downloads.DATE_MODIFIED,
-                    MediaStore.Downloads.RELATIVE_PATH)
-                ctx.contentResolver.query(
-                    collection, proj,
-                    "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?",
-                    arrayOf("Download/MultiSidebar%"), null)?.use { c ->
-                    val idI = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
-                    val nameI = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
-                    val mimeI = c.getColumnIndex(MediaStore.Downloads.MIME_TYPE)
-                    val sizeI = c.getColumnIndex(MediaStore.Downloads.SIZE)
-                    val dateI = c.getColumnIndex(MediaStore.Downloads.DATE_MODIFIED)
-                    val pathI = c.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
-                    while (c.moveToNext()) {
-                        val rel = if (pathI >= 0) c.getString(pathI) ?: "" else ""
-                        if (!rel.contains("MultiSidebar")) continue
-                        val name = c.getString(nameI) ?: continue
-                        val uri = ContentUris.withAppendedId(collection, c.getLong(idI))
-                        val kind = if (rel.contains("Uploads")) "uploaded" else "downloaded"
-                        val e = Entry(
-                            uri, name,
-                            if (mimeI >= 0) c.getString(mimeI) else mimeForName(name),
-                            if (sizeI >= 0) c.getLong(sizeI) else 0,
-                            if (dateI >= 0) c.getLong(dateI) * 1000 else 0,
-                            kind, rel.trimEnd('/') + "/" + name)
-                        byKey["${e.name}|${e.size}|$kind"] = e
-                    }
+        val seenUris = mutableSetOf<String>()
+        fun keyOf(name: String, size: Long, kind: String) =
+            if (size > 0) "$name|$size|$kind" else "$name|0|$kind"
+        fun add(e: Entry) {
+            val uriStr = e.uri.toString()
+            val key = keyOf(e.name, e.size, e.kind)
+            // Zero-size records match a sized entry by name+kind.
+            val altKey = byKey.keys.firstOrNull {
+                it.startsWith("${e.name}|") && it.endsWith("|${e.kind}")
+            }
+            val existing = byKey[key] ?: altKey?.let { byKey[it] }
+            if (existing != null || uriStr in seenUris) {
+                val target = existing ?: byKey.values.firstOrNull {
+                    it.uri.toString() == uriStr
                 }
-            } catch (e: Exception) {}
+                if (target != null) {
+                    if (target.sourceSpace == null)
+                        target.sourceSpace = e.sourceSpace
+                    if (target.downloadId == null)
+                        target.downloadId = e.downloadId
+                }
+                return
+            }
+            seenUris.add(uriStr)
+            byKey[key] = e
         }
-        // 2) Public folder scan (API 28 + fallback/merge, deduped).
+        // 1) MediaStore collections (API 29+): Downloads plus the
+        //    Files/Images/Video/Audio indexes, where scanned media in
+        //    Download/MultiSidebar may actually be registered.
+        if (Build.VERSION.SDK_INT >= 29) {
+            val collections = listOf(
+                MediaStore.Downloads.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Files.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Images.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Video.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaStore.Audio.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY))
+            for (collection in collections) {
+                try {
+                    val proj = arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.MIME_TYPE,
+                        MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns.DATE_MODIFIED,
+                        MediaStore.MediaColumns.RELATIVE_PATH)
+                    ctx.contentResolver.query(
+                        collection, proj,
+                        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                        arrayOf("Download/MultiSidebar%"), null)?.use { c ->
+                        val idI = c.getColumnIndexOrThrow(
+                            MediaStore.MediaColumns._ID)
+                        val nameI = c.getColumnIndexOrThrow(
+                            MediaStore.MediaColumns.DISPLAY_NAME)
+                        val mimeI = c.getColumnIndex(
+                            MediaStore.MediaColumns.MIME_TYPE)
+                        val sizeI = c.getColumnIndex(
+                            MediaStore.MediaColumns.SIZE)
+                        val dateI = c.getColumnIndex(
+                            MediaStore.MediaColumns.DATE_MODIFIED)
+                        val pathI = c.getColumnIndex(
+                            MediaStore.MediaColumns.RELATIVE_PATH)
+                        while (c.moveToNext()) {
+                            val rel = if (pathI >= 0)
+                                c.getString(pathI) ?: "" else ""
+                            if (!rel.contains("MultiSidebar")) continue
+                            val name = c.getString(nameI) ?: continue
+                            val uri = ContentUris.withAppendedId(
+                                collection, c.getLong(idI))
+                            val kind = if (rel.contains("Uploads"))
+                                "uploaded" else "downloaded"
+                            add(Entry(
+                                uri, name,
+                                if (mimeI >= 0) c.getString(mimeI)
+                                    ?: mimeForName(name)
+                                else mimeForName(name),
+                                if (sizeI >= 0) c.getLong(sizeI) else 0,
+                                if (dateI >= 0) c.getLong(dateI) * 1000 else 0,
+                                kind, rel.trimEnd('/') + "/" + name))
+                        }
+                    }
+                } catch (e: Exception) {}
+            }
+        }
+        // 2) DownloadManager backfill: every successful download this
+        //    app enqueued into Downloads/MultiSidebar — including the
+        //    file downloaded under v3.3.0, no re-download needed.
+        val dmFound = dmEntries(ctx)
+        dmFound.forEach { add(it) }
+        // Persist backfilled downloads into media.json (once) so the
+        // index stays authoritative even if DM history is cleared.
+        try {
+            synchronized(this) {
+                val arr = readRecords(ctx)
+                val knownIds = mutableSetOf<Long>()
+                val knownNames = mutableSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.has("downloadId"))
+                        knownIds.add(o.optLong("downloadId"))
+                    if (o.optString("uri").isNotBlank())
+                        knownNames.add(
+                            "${o.optString("name")}|${o.optLong("size")}")
+                }
+                var changed = false
+                for (e in dmFound) {
+                    val id = e.downloadId
+                    if ((id != null && id in knownIds) ||
+                        "${e.name}|${e.size}" in knownNames) continue
+                    arr.put(JSONObject().apply {
+                        put("name", e.name)
+                        put("space", e.sourceSpace ?: "Space")
+                        put("kind", "downloaded")
+                        put("date", if (e.dateMs > 0) e.dateMs
+                            else System.currentTimeMillis())
+                        put("uri", e.uri.toString())
+                        e.mime?.let { put("mime", it) }
+                        put("size", e.size)
+                        id?.let { put("downloadId", it) }
+                        put("path", e.path)
+                    })
+                    changed = true
+                }
+                if (changed) writeRecords(ctx, arr)
+            }
+        } catch (e: Exception) {}
+        // 3) Public folder scan (API 28 + fallback/merge, deduped).
         try {
             @Suppress("DEPRECATION")
             val base = File(
@@ -149,52 +414,67 @@ object Media {
             for ((dir, kind) in listOf(base to "downloaded",
                     File(base, "Uploads") to "uploaded")) {
                 dir.listFiles()?.filter { it.isFile }?.forEach { f ->
-                    val key = "${f.name}|${f.length()}|$kind"
-                    if (key !in byKey) {
-                        val uri = try {
-                            FileProvider.getUriForFile(ctx,
-                                "com.arybishal.multisidebar.fileprovider", f)
-                        } catch (e: Exception) { Uri.fromFile(f) }
-                        byKey[key] = Entry(uri, f.name, mimeForName(f.name),
-                            f.length(), f.lastModified(), kind,
-                            "Download/MultiSidebar" +
-                                if (kind == "uploaded") "/Uploads/${f.name}"
-                                else "/${f.name}",
-                            legacyFile = f)
-                    }
+                    val uri = try {
+                        FileProvider.getUriForFile(ctx,
+                            "com.arybishal.multisidebar.fileprovider", f)
+                    } catch (e: Exception) { Uri.fromFile(f) }
+                    add(Entry(uri, f.name, mimeForName(f.name),
+                        f.length(), f.lastModified(), kind,
+                        "Download/MultiSidebar" +
+                            if (kind == "uploaded") "/Uploads/${f.name}"
+                            else "/${f.name}",
+                        legacyFile = f))
                 }
             }
         } catch (e: Exception) {}
-        // 3) Record-only uploads (copy failed / API 28 no permission):
-        //    still listed from their original URI.
+        // 4) media.json records WITH uri — downloads AND uploads.
+        //    This is the authoritative index: a completed blob/DM
+        //    download or an upload copy lists here even when every
+        //    MediaStore query above missed it. Pending DM records are
+        //    skipped until completion/backfill confirms the file.
         try {
             val arr = readRecords(ctx)
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val uriStr = o.optString("uri"); if (uriStr.isBlank()) continue
                 val name = o.optString("name"); if (name.isBlank()) continue
                 val kind = o.optString("kind", "uploaded")
-                val key = "$name|${o.optLong("size")}|$kind"
-                if (key in byKey) {
-                    if (byKey[key]?.sourceSpace == null)
-                        byKey[key]?.sourceSpace = o.optString("space").ifBlank { null }
+                val space = o.optString("space").ifBlank { null }
+                if (o.optBoolean("pending")) {
+                    // Annotate the DM-backfilled entry, never surface
+                    // a phantom for a download still running/failed.
+                    byKey.values.firstOrNull {
+                        it.downloadId != null &&
+                            it.downloadId == o.optLong("downloadId", -1)
+                    }?.let { if (it.sourceSpace == null) it.sourceSpace = space }
                     continue
                 }
-                // Only surface record-only entries for uploads; download
-                // records just annotate the real file above.
-                if (kind != "uploaded") continue
-                byKey[key] = Entry(Uri.parse(uriStr), name,
+                val uriStr = o.optString("uri")
+                if (uriStr.isBlank()) {
+                    // Old v3.3.0 annotation-only record: source only.
+                    byKey.values.firstOrNull {
+                        it.name == name && it.kind == kind
+                    }?.let { if (it.sourceSpace == null) it.sourceSpace = space }
+                    continue
+                }
+                add(Entry(Uri.parse(uriStr), name,
                     o.optString("mime").ifBlank { mimeForName(name) },
                     o.optLong("size"), o.optLong("date"), kind,
-                    "Recorded upload", o.optString("space").ifBlank { null })
+                    o.optString("path").ifBlank {
+                        if (kind == "uploaded")
+                            "Download/MultiSidebar/Uploads/$name"
+                        else "Download/MultiSidebar/$name"
+                    }, space,
+                    downloadId = if (o.has("downloadId"))
+                        o.optLong("downloadId") else null))
             }
-            // Annotate source space by name+kind from records.
+            // Annotate source space by name+kind from any record.
             val srcByName = mutableMapOf<String, String>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val space = o.optString("space")
                 if (space.isNotBlank())
-                    srcByName["${o.optString("name")}|${o.optString("kind")}"] = space
+                    srcByName["${o.optString("name")}|${o.optString("kind")}"] =
+                        space
             }
             byKey.values.forEach { e ->
                 if (e.sourceSpace == null)
@@ -202,6 +482,17 @@ object Media {
             }
         } catch (e: Exception) {}
         return byKey.values.sortedByDescending { it.dateMs }
+    }
+
+    /** Uri safe to hand to other apps: file:// becomes FileProvider
+     *  content:// (external-path Download/MultiSidebar is declared). */
+    fun shareableUri(ctx: Context, e: Entry): Uri {
+        if (e.uri.scheme != "file") return e.uri
+        val f = e.legacyFile ?: e.uri.path?.let { File(it) } ?: return e.uri
+        return try {
+            FileProvider.getUriForFile(ctx,
+                "com.arybishal.multisidebar.fileprovider", f)
+        } catch (ex: Exception) { e.uri }
     }
 
     fun mimeForName(name: String): String? {
@@ -395,6 +686,28 @@ object Media {
     }
 
     fun delete(ctx: Context, e: Entry): DeleteResult {
+        // DownloadManager-owned file: remove via DM (deletes the file
+        // in Downloads/MultiSidebar plus its DM history entry).
+        e.downloadId?.let { id ->
+            try {
+                val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE)
+                    as DownloadManager
+                if (dm.remove(id) > 0) {
+                    removeRecord(ctx, e)
+                    return DeleteResult.Deleted
+                }
+            } catch (ex: Exception) {}
+        }
+        // file:// entry without a legacy File handle.
+        if (e.legacyFile == null && e.uri.scheme == "file") {
+            val f = e.uri.path?.let { File(it) }
+            if (f != null && try { f.delete() } catch (ex: Exception) { false }) {
+                MediaScannerConnection.scanFile(ctx,
+                    arrayOf(f.absolutePath), arrayOf(e.mime), null)
+                removeRecord(ctx, e)
+                return DeleteResult.Deleted
+            }
+        }
         // Legacy own file: delete directly.
         e.legacyFile?.let { f ->
             val ok = try { f.delete() } catch (ex: Exception) { false }
@@ -429,6 +742,8 @@ object Media {
             val arr = readRecords(ctx); val out = JSONArray()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                if (e.downloadId != null && o.has("downloadId") &&
+                    o.optLong("downloadId") == e.downloadId) continue
                 if (o.optString("name") == e.name &&
                     o.optString("kind") == e.kind) continue
                 out.put(o)

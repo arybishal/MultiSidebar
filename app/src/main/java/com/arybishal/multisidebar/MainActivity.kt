@@ -12,6 +12,7 @@ class MainActivity : Activity() {
     private lateinit var container: FrameLayout
     private val home = HomeUi(this)
     private var firstResume = true
+    private var downloadReceiver: android.content.BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -20,6 +21,8 @@ class MainActivity : Activity() {
         applyFullscreen(this, container)
         if (AppLock.enabled(this)) window.addFlags(
             android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        // v3.3.1: record completed DM downloads in the Media index.
+        downloadReceiver = Media.registerDownloadReceiver(this)
         refresh()
         // Non-essential startup deferred off the first frame (perf)
         // and guarded individually so none can crash launch (v2.2.1).
@@ -68,6 +71,12 @@ class MainActivity : Activity() {
             // Low: 0, Performance: 2); excess/closed release, login kept.
             try { Store.enforceWarmBudget(this, null) } catch (e: Exception) {}
         }
+    }
+
+    override fun onDestroy() {
+        try { downloadReceiver?.let { unregisterReceiver(it) } }
+        catch (e: Exception) {}
+        super.onDestroy()
     }
 
     override fun onPause() {
