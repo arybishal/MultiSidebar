@@ -78,15 +78,25 @@ object Store {
     private fun defaultRoot(): JSONObject {
         val arr = JSONArray()
         val gens = JSONObject()
-        for (i in 1..6) {
+        // Fresh install (Boss 2026-12-25): ONE Demo category with
+        // 5 demo spaces, all deletable. Existing users never see
+        // this: their accounts.json already exists and migrates.
+        for (i in 1..5) {
             arr.put(JSONObject().apply {
-                put("slot", i); put("name", "Account $i")
-                put("color", PALETTE[i - 1]); put("gen", 1)
+                put("slot", i); put("name", "Demo Account $i")
+                put("color", SPACE_COLORS[i - 1]); put("gen", 1)
+                put("catId", "demo")
             })
             gens.put(i.toString(), 1)
         }
+        val cats = JSONArray().put(JSONObject().apply {
+            put("id", "demo"); put("name", "Demo")
+            put("url", HOME_URL); put("color", Color.parseColor("#0E7C86"))
+            put("policy", "Login-friendly")
+        })
         return JSONObject().apply {
             put("accounts", arr); put("gens", gens); put("lastSlot", 1)
+            put("categories", cats)
         }
     }
 
@@ -175,7 +185,7 @@ object Store {
         }
         if (list.none { it.id == "muse" } &&
             accounts(ctx).any { it.catId == "muse" }) list.add(0, defaultCategory())
-        if (list.isEmpty()) list.add(defaultCategory())
+        if (list.isEmpty() && accounts(ctx).isEmpty()) list.add(defaultCategory())
         return list
     }
 
