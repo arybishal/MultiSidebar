@@ -39,7 +39,7 @@ fun openProfile(ctx: Context, slot: Int) {
 }
 
 fun hostOf(ctx: Context, slot: Int): String =
-    Store.lastUrl(ctx, slot)?.let { Uri.parse(it).host } ?: "muse.ai"
+    Store.lastUrl(ctx, slot)?.let { Uri.parse(it).host } ?: Store.account(ctx, slot)?.let { UrlPolicy.hostOf(it.url.ifBlank { Store.categoryFor(ctx, it).url }) } ?: "website"
 
 fun isConnected(ctx: Context, acc: Account): Boolean = Store.lastUrl(ctx, acc.slot) != null
 
@@ -65,7 +65,7 @@ fun buildSidebar(
             .apply { setPadding(0, dp(ctx, 3), 0, 0) })
     })
     header.addView(iconButton(ctx, Icon.PLUS, "Add account", Color.WHITE, PURPLE) {
-        addAccountDialog(activity, onChanged)
+        addAccountDialog(activity, onChanged = onChanged)
     })
     root.addView(header)
 
@@ -125,7 +125,7 @@ fun buildSidebar(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
     }
     footer.addView(actionButton(ctx, "Add space", true, Icon.PLUS) {
-        addAccountDialog(activity, onChanged)
+        addAccountDialog(activity, onChanged = onChanged)
     }.apply {
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -386,14 +386,20 @@ fun showInfoSheet(activity: Activity, title: String, body: String,
         cancelLabel = "Close")
 }
 
-/** Custom input sheet (add / rename) with category picker. */
+/** Add / edit account sheet (v3.2.1): URL is required, any website,
+ *  no default site. Category chips are the real categories; the saved
+ *  category is matched from the URL host (new category if none matches),
+ *  so an account can never land in the wrong category. Mobile/PC view
+ *  is per account. onSave returns false to keep the sheet open. */
 private fun accountInputSheet(
     activity: Activity, title: String, message: String,
-    initialName: String, initialCategory: String, positive: String,
-    onSave: (String, String) -> Unit
+    initialName: String, initialUrl: String, initialCatId: String?,
+    initialViewMode: String, positive: String,
+    onSave: (String, String, String?, String) -> Boolean
 ) {
     val ctx = activity
-    var category = initialCategory
+    var catId = initialCatId
+    var viewMode = if (initialViewMode == "PC") "PC" else "Mobile"
     val dialog = Dialog(activity)
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val root = LinearLayout(ctx).apply {
@@ -406,78 +412,93 @@ private fun accountInputSheet(
         }
         setPadding(dp(ctx, 20), dp(ctx, 10), dp(ctx, 20), dp(ctx, 16))
     }
-    root.addView(View(ctx).apply {
-        background = rounded(ctx, 3, pal(ctx).line)
-        var startY = 0f
-        setOnTouchListener { v, ev ->
-            when (ev.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> { startY = ev.rawY; true }
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    val dy = (ev.rawY - startY).coerceAtLeast(0f)
-                    root.translationY = dy; true
-                }
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> {
-                    if (root.translationY > dp(ctx, 90)) dialog.dismiss()
-                    else root.animate().translationY(0f).setDuration(200).start()
-                    true
-                }
-                else -> false
-            }
-        }
-        layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 4)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, 0, 0, dp(ctx, 14))
-        }
-    })
     root.addView(label(ctx, title, 17f, pal(ctx).ink, bold = true))
     if (message.isNotBlank()) root.addView(label(ctx, message, 13f, pal(ctx).sub)
         .apply { setPadding(0, dp(ctx, 4), 0, dp(ctx, 12)) })
-    root.addView(sectionLabel(ctx, "Tab name"))
-    val input = EditText(ctx).apply {
-        setText(initialName); setSelection(text.length)
+    fun field(hint: String, initial: String, uri: Boolean) = EditText(ctx).apply {
+        setText(initial); setSelection(text.length)
         setTextColor(pal(ctx).ink); setHintTextColor(pal(ctx).sub); textSize = 15f
         background = rounded(ctx, 16, pal(ctx).bg, pal(ctx).line)
         setPadding(dp(ctx, 14), dp(ctx, 13), dp(ctx, 14), dp(ctx, 13))
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-        hint = "e.g. Work account"
+        inputType = InputType.TYPE_CLASS_TEXT or
+            if (uri) InputType.TYPE_TEXT_VARIATION_URI
+            else InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        this.hint = hint; maxLines = 1
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, dp(ctx, 8), 0, dp(ctx, 16)) }
+        ).apply { setMargins(0, dp(ctx, 8), 0, dp(ctx, 14)) }
     }
-    root.addView(input)
+    root.addView(sectionLabel(ctx, "Website URL"))
+    val urlInput = field("e.g. example.com or https://site.com/login",
+        initialUrl, uri = true)
+    root.addView(urlInput)
+    root.addView(sectionLabel(ctx, "Account name"))
+    val nameInput = field("e.g. Work account", initialName, uri = false)
+    root.addView(nameInput)
     root.addView(sectionLabel(ctx, "Category"))
     val chipRow = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(ctx, 8), 0, dp(ctx, 18))
+        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(ctx, 8), 0, dp(ctx, 6))
     }
+    fun chip(text: String, sel: Boolean, click: () -> Unit) =
+        label(ctx, text, 13f, if (sel) Color.WHITE else pal(ctx).sub, bold = sel).apply {
+            background = if (sel) gradient(ctx, 999) else rounded(ctx, 999, pal(ctx).lav)
+            setPadding(dp(ctx, 16), dp(ctx, 9), dp(ctx, 16), dp(ctx, 9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(ctx, 8) }
+            pressable(this); setOnClickListener { click() }
+        }
     fun renderChips() {
         chipRow.removeAllViews()
-        for (c in listOf("Work", "Personal", "Labour")) {
-            val sel = category == c
-            chipRow.addView(label(ctx, c, 13f, if (sel) Color.WHITE else pal(ctx).sub, bold = sel).apply {
-                background = if (sel) gradient(ctx, 999) else rounded(ctx, 999, pal(ctx).lav)
-                setPadding(dp(ctx, 16), dp(ctx, 9), dp(ctx, 16), dp(ctx, 9))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(ctx, 8) }
-                pressable(this)
-                setOnClickListener { category = c; renderChips() }
+        chipRow.addView(chip("Auto from URL", catId == null) {
+            catId = null; renderChips() })
+        for (c in Store.categories(ctx)) {
+            chipRow.addView(chip(c.name, catId == c.id) {
+                catId = c.id; urlInput.setText(c.url)
+                urlInput.setSelection(urlInput.text.length); renderChips()
             })
         }
     }
     renderChips()
-    root.addView(chipRow)
+    root.addView(android.widget.HorizontalScrollView(ctx).apply {
+        isHorizontalScrollBarEnabled = false; addView(chipRow)
+    })
+    root.addView(label(ctx,
+        "Category is matched from the URL host — a new category is " +
+            "created if none matches. This account opens only its URL.",
+        12f, pal(ctx).sub).apply { setPadding(0, dp(ctx, 2), 0, dp(ctx, 14)) })
+    root.addView(sectionLabel(ctx, "View for this account"))
+    val viewRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(ctx, 8), 0, dp(ctx, 18))
+    }
+    fun renderView() {
+        viewRow.removeAllViews()
+        viewRow.addView(chip("Mobile view", viewMode == "Mobile") {
+            viewMode = "Mobile"; renderView() })
+        viewRow.addView(chip("PC view", viewMode == "PC") {
+            viewMode = "PC"; renderView() })
+    }
+    renderView(); root.addView(viewRow)
     val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
     btnRow.addView(actionButton(ctx, "Cancel") { dialog.dismiss() }.apply {
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             .apply { rightMargin = dp(ctx, 10) }
     })
     btnRow.addView(actionButton(ctx, positive, true, Icon.CHECK) {
-        dialog.dismiss(); onSave(input.text.toString().trim(), category)
+        val url = Store.normalizeUrl(urlInput.text.toString())
+        if (url == null) {
+            Toast.makeText(ctx,
+                "Enter the website URL for this account, e.g. example.com",
+                Toast.LENGTH_LONG).show()
+            urlInput.requestFocus()
+        } else if (onSave(nameInput.text.toString().trim(), url, catId, viewMode)) {
+            dialog.dismiss()
+        }
     }.apply {
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     })
     root.addView(btnRow)
-    dialog.setContentView(root)
+    dialog.setContentView(MaxHeightScrollView(ctx, 0.92f).apply { addView(root) })
     dialog.show()
     dialog.window?.apply {
         setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
@@ -486,7 +507,7 @@ private fun accountInputSheet(
         setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
     applySheetWindow(dialog.window, root)
-    input.requestFocus()
+    (if (initialUrl.isBlank()) urlInput else nameInput).requestFocus()
 }
 
 /** Password sheet for encrypted full backup (v2.2.7). Password is
@@ -565,41 +586,82 @@ fun backupPasswordSheet(activity: Activity, title: String, message: String,
     first.requestFocus()
 }
 
-fun addAccountDialog(activity: Activity, onChanged: () -> Unit) {
+fun addAccountDialog(activity: Activity, presetCat: Category? = null,
+                     onChanged: () -> Unit) {
     if (Store.accounts(activity).size >= Store.MAX_ACCOUNTS) {
         Toast.makeText(activity, "Maximum ${Store.MAX_ACCOUNTS} accounts", Toast.LENGTH_SHORT).show()
         return
     }
-    accountInputSheet(activity, "Add account tab",
-        "Name this tab for its Muse account. It is a separate browser " +
-            "space — sign in on the official muse.ai page after opening it, " +
-            "and the login stays saved in this tab.",
-        "", "Personal", "Add tab") { name, cat ->
-        val acc = Store.add(activity, name)
-        if (acc != null) {
-            Store.setCategory(activity, acc.slot, cat)
-            Toast.makeText(activity, "${acc.name} added — tap it to sign in", Toast.LENGTH_SHORT).show()
-            onChanged()
+    accountInputSheet(activity, "Add account",
+        "Enter any website URL. This account is a separate isolated " +
+            "browser that opens only that URL — sign in on the official " +
+            "page after opening it, and the login stays in this account.",
+        "", presetCat?.url ?: "", presetCat?.id, "Mobile", "Add account"
+    ) { name, url, catId, viewMode ->
+        val cat = Store.resolveCategoryForUrl(activity, url, catId)
+        if (cat == null) {
+            Toast.makeText(activity, "Enter a valid website URL",
+                Toast.LENGTH_LONG).show(); false
+        } else {
+            val acc = Store.add(activity,
+                name.ifBlank { UrlPolicy.hostOf(url) ?: "Account" },
+                cat.id, url, viewMode)
+            if (acc == null) {
+                Toast.makeText(activity, "Maximum ${Store.MAX_ACCOUNTS} accounts",
+                    Toast.LENGTH_SHORT).show(); false
+            } else {
+                Store.setAccountSite(activity, acc.slot, cat, url, viewMode)
+                Toast.makeText(activity,
+                    "${acc.name} added in ${cat.name} — tap it to sign in",
+                    Toast.LENGTH_SHORT).show()
+                onChanged(); true
+            }
         }
     }
 }
 
 fun renameAccountDialog(activity: Activity, acc: Account, onChanged: () -> Unit) {
-    accountInputSheet(activity, "Rename tab",
-        "Renaming never touches this tab's login or session.",
-        acc.name, acc.category, "Save") { name, cat ->
-        if (name.isNotBlank()) Store.rename(activity, acc.slot, name)
-        Store.setCategory(activity, acc.slot, cat)
-        Toast.makeText(activity, "Tab renamed", Toast.LENGTH_SHORT).show()
-        onChanged()
+    val cat = Store.categoryFor(activity, acc)
+    accountInputSheet(activity, "Edit account",
+        "Name, URL, category and view. Changing these never touches " +
+            "this account's login or session.",
+        acc.name, acc.url.ifBlank { cat.url }, acc.catId, acc.viewMode, "Save"
+    ) { name, url, catId, viewMode ->
+        val resolved = Store.resolveCategoryForUrl(activity, url, catId)
+        if (resolved == null) {
+            Toast.makeText(activity, "Enter a valid website URL",
+                Toast.LENGTH_LONG).show(); false
+        } else {
+            if (name.isNotBlank()) Store.rename(activity, acc.slot, name)
+            Store.setAccountSite(activity, acc.slot, resolved, url, viewMode)
+            Toast.makeText(activity,
+                "Account saved in ${resolved.name}", Toast.LENGTH_SHORT).show()
+            onChanged(); true
+        }
     }
+}
+
+/** Per-account Mobile/PC view picker (persisted on the account only). */
+fun viewModeDialog(activity: Activity, acc: Account, onChanged: () -> Unit) {
+    showSheet(activity, "View · ${acc.name}",
+        "Applies to this account only. PC view uses a desktop browser " +
+            "identity and wide layout; Mobile view uses the phone layout.",
+        listOf(
+            SheetItem("Mobile view", "Phone layout for this account",
+                Icon.PHONE, checked = acc.viewMode != "PC") {
+                Store.setViewMode(activity, acc.slot, "Mobile"); onChanged()
+            },
+            SheetItem("PC view", "Desktop layout for this account",
+                Icon.MONITOR, checked = acc.viewMode == "PC") {
+                Store.setViewMode(activity, acc.slot, "PC"); onChanged()
+            }))
 }
 
 fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: () -> Unit) {
     showSheet(activity, acc.name,
         "Separate browser tab · ${hostOf(activity, acc.slot)}",
         listOf(
-            SheetItem("Rename tab", "Name and category", Icon.EDIT) {
+            SheetItem("Edit account", "Name, URL, category and view", Icon.EDIT) {
                 renameAccountDialog(activity, acc, onChanged)
             },
             SheetItem(if (acc.pinned) "Unpin tab" else "Pin tab",
@@ -607,7 +669,11 @@ fun accountMenu(activity: Activity, acc: Account, activeSlot: Int, onChanged: ()
                 Icon.PIN) {
                 Store.setPinned(activity, acc.slot, !acc.pinned); onChanged()
             },
-            SheetItem("Open account", "Open this Muse account browser", Icon.FORWARD) {
+            SheetItem("View: ${acc.viewMode} view",
+                "Mobile or PC view for this account only", if (acc.viewMode == "PC") Icon.MONITOR else Icon.PHONE) {
+                viewModeDialog(activity, acc, onChanged)
+            },
+            SheetItem("Open account", "Opens ${UrlPolicy.hostOf(acc.url.ifBlank { Store.categoryFor(activity, acc).url }) ?: "its website"}", Icon.FORWARD) {
                 if (acc.slot != activeSlot) openProfile(activity, acc.slot)
             },
             SheetItem("Remove account",
@@ -649,19 +715,19 @@ fun showSettings(
         SheetItem("Text size", "Current ${Store.textZoom(activity)}%", Icon.TEXT) {
             val labels = listOf("Smaller · 85%", "Default · 100%", "Larger · 115%", "Extra large · 130%")
             val zooms = listOf(85, 100, 115, 130)
-            showSheet(activity, "Text size", "Applies to muse.ai pages",
+            showSheet(activity, "Text size", "Applies to account pages",
                 labels.mapIndexed { i, l ->
                     SheetItem(l, icon = Icon.TEXT, checked = zooms[i] == Store.textZoom(activity)) {
                         Store.setTextZoom(activity, zooms[i]); onTextZoom(zooms[i])
                     }
                 })
         },
-        SheetItem("How tabs work", "Each tab = a different Muse account", Icon.GRID) {
+        SheetItem("How tabs work", "Each account = its own website browser", Icon.GRID) {
             showWelcome(activity)
         },
-        SheetItem("Safety & how sign-in works", "Official muse.ai pages only", Icon.SHIELD) {
+        SheetItem("Safety & how sign-in works", "Official website pages only", Icon.SHIELD) {
             showInfoSheet(activity, "Safety",
-                "Sign-in happens only on the official muse.ai pages inside " +
+                "Sign-in happens only on the official website pages inside " +
                     "each account tab. This app never sees, stores or sends your " +
                     "password, and each account's session is kept in its own " +
                     "separate storage so accounts never mix.\n\n" +
@@ -674,9 +740,9 @@ fun showSettings(
         },
         SheetItem("About Multi Sidebar", "Version $version", Icon.INFO) {
             showInfoSheet(activity, "Multi Sidebar v$version",
-                "Every tab is a separate browser with a different Muse " +
+                "Every tab is a separate browser with a its own website " +
                     "account, and every login stays saved after closing the app. " +
-                    "Chats, settings and usage inside an account are muse.ai's " +
+                    "Chats, settings and usage inside an account are that website's " +
                     "own screens. Updates install in-app without uninstalling.")
         }
     ))
@@ -702,14 +768,14 @@ fun toggleAppLock(activity: Activity) {
 
 fun showWelcome(activity: Activity) {
     showSheet(activity, "Welcome to Multi Sidebar",
-        "Up to 8 Muse accounts, each in its own browser tab.", listOf(
+        "Up to 12 accounts, any website, each isolated.", listOf(
             SheetItem("Every tab is a different account",
-                "Sign in once per tab on the official muse.ai page " +
+                "Sign in once per tab on the official website page " +
                     "(email/phone + code works best).", Icon.PEOPLE) {},
             SheetItem("Logins stay saved",
                 "Closing the app never signs you out — reopen and every " +
                     "tab is still logged in, right where you left it.", Icon.LOCK) {},
-            SheetItem("Only muse.ai opens inside",
+            SheetItem("Only its URL opens inside",
                 "Links to other sites ask before opening in your normal browser.",
                 Icon.SHIELD) {},
             SheetItem("Rename any tab",

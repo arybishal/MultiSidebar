@@ -273,7 +273,7 @@ enum class Icon {
     PIN, TRASH, COPY, SHARE, CLOCK, BELL, SHIELD, DOWNLOAD, UPLOAD, TEXT,
     EYE, REFRESH, LOGO, TIMER, BOOK, KEY, MOON, INFO, STAR, PAUSE, PLAY,
     UP, DOWN, HEART, GLOBE, FOLDER, ARCHIVE, IMAGE, VIDEO, WRITING,
-    CODE, BUSINESS, JOB, SPACES
+    CODE, BUSINESS, JOB, SPACES, PHONE, MONITOR
 }
 
 class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
@@ -385,6 +385,8 @@ class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
                 path(9f,8f,9f,5.5f,15f,5.5f,15f,8f); line(3.5f,13f,20.5f,13f)
                 rect(10.2f,11.8f,3.6f,2.6f,0.6f) }
             Icon.SPACES -> { circle(8.5f,12f,4.8f); circle(15.5f,12f,4.8f) }
+            Icon.PHONE -> { rect(7f,2.5f,10f,19f,2.5f); line(10.5f,18.8f,13.5f,18.8f) }
+            Icon.MONITOR -> { rect(3f,4.5f,18f,12f,2f); line(12f,16.5f,12f,20f); line(8.5f,20.5f,15.5f,20.5f) }
         }
     }
 }

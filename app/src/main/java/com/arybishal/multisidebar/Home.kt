@@ -885,28 +885,9 @@ class HomeUi(private val act: Activity) {
     }
 
     private fun addSpaceDialog(cat: Category) {
-        if (Store.accounts(act).size >= Store.MAX_ACCOUNTS) {
-            Toast.makeText(act, "All ${Store.MAX_ACCOUNTS} isolated spaces are " +
-                "in use. Remove a space to add another.", Toast.LENGTH_LONG).show()
-            return
-        }
-        val dialog = Dialog(act)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val root = sheetRoot("Add space to ${cat.name}",
-            "A separate isolated browser for ${UrlPolicy.hostOf(cat.url)}. " +
-                "Sign in on the official page after opening it.")
-        val input = dialogInput("e.g. Work account", "")
-        root.addView(input)
-        root.addView(dialogActions(dialog, "ADD SPACE") {
-            val acc = Store.add(act, input.text.toString().trim(), cat.id)
-            if (acc != null) {
-                Toast.makeText(act, "${acc.name} added - tap it to sign in",
-                    Toast.LENGTH_SHORT).show()
-                refresh()
-            }
-            true
-        })
-        showDialog(dialog, root)
+        // Same Add Account sheet, preset to this category; URL is shown
+        // and editable, assignment is matched from the URL host.
+        addAccountDialog(act, presetCat = cat) { refresh() }
     }
 
     private fun sheetRoot(title: String, sub: String): LinearLayout {
@@ -2971,22 +2952,22 @@ class HomeUi(private val act: Activity) {
 
     companion object {
         val HELP = "How do accounts work?\nEach tab is a separate browser space. " +
-            "Sign in once per tab on the official muse.ai page; the login stays " +
+            "Sign in once per tab on the official website page; the login stays " +
             "saved in that tab after closing the app.\n\n" +
-            "Why only muse.ai?\nThis app is only for Muse. Other links ask before " +
+            "Which websites?\nAny website: Add Account asks its URL. Other links ask before " +
             "opening in your normal browser.\n\n" +
             "Google/Facebook sign-in button not working?\nUse email/phone + code — " +
             "it is the reliable way inside apps.\n\n" +
-            "Will I get new-message notifications?\nThe muse.ai web version has no " +
+            "Will I get new-message notifications?\nWebsites generally have no " +
             "official push, so this app cannot honestly detect new messages. " +
             "Background watch only keeps spaces ready and shows status. Use " +
             "Reminders to check accounts.\n\n" +
-            "How many accounts?\nUp to 8."
-        val SYNC = "Chats, images and files live on Muse's server and sync inside " +
+            "How many accounts?\nUp to 12 isolated spaces."
+        val SYNC = "Chats, images and files live on each website's server and sync inside " +
             "each account when you open it. This app stores only each account's " +
             "separate browser session on this phone, so accounts never mix. " +
             "Backup export never includes logins."
-        val SAFETY = "• Sign in only on muse.ai / auth.muse.ai — check the lock " +
+        val SAFETY = "• Sign in only on the account's own website — check the lock " +
             "pill at the top of an account before typing a code.\n" +
             "• Never share sign-in codes with anyone.\n" +
             "• Turn on App lock so only you can open accounts.\n" +

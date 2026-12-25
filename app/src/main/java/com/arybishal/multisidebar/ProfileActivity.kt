@@ -64,8 +64,24 @@ abstract class ProfileActivity : Activity() {
         return if (acc != null) Store.categoryFor(this, acc)
                else Store.defaultCategory()
     }
-    private fun isMuse(): Boolean = category().id == "muse"
-    private fun homeUrl(): String = category().url
+    private fun account(): Account? = Store.account(this, slot)
+    private fun isMuse(): Boolean =
+        UrlPolicy.isMuseHost(UrlPolicy.hostOf(homeUrl()))
+    /** This account opens only its own URL (category URL for legacy). */
+    private fun homeUrl(): String =
+        account()?.url?.ifBlank { category().url } ?: category().url
+    private fun viewMode(): String = account()?.viewMode ?: "Mobile"
+
+    /** Per-account Mobile/PC view: UA + viewport for this account only. */
+    private fun applyViewMode(wv: WebView) {
+        val pc = viewMode() == "PC"
+        wv.settings.userAgentString = if (pc)
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            else null // system mobile UA
+        wv.settings.useWideViewPort = true
+        wv.settings.loadWithOverviewMode = pc
+    }
 
     private lateinit var webView: WebView
     private lateinit var drawerBox: FrameLayout
@@ -455,9 +471,17 @@ abstract class ProfileActivity : Activity() {
                         onPick = { acc -> if (acc.slot != slot) openProfile(this, acc.slot) },
                         onChanged = { refreshTabs() })
                 },
-                SheetItem("Home (${UrlPolicy.hostOf(category().url) ?: category().name})", icon = Icon.HOME) { webView.loadUrl(homeUrl()) },
+                SheetItem("Home (${UrlPolicy.hostOf(homeUrl()) ?: category().name})", icon = Icon.HOME) { webView.loadUrl(homeUrl()) },
                 SheetItem("Find in page", icon = Icon.SEARCH) { openFind() },
                 SheetItem("Text size", "Current ${Store.textZoom(this)}%", Icon.TEXT) { showTextSize() },
+                SheetItem("View: ${viewMode()} view",
+                    "Mobile or PC view for this account only", if (viewMode() == "PC") Icon.MONITOR else Icon.PHONE) {
+                    account()?.let { acc ->
+                        viewModeDialog(this, acc) {
+                            applyViewMode(webView); webView.reload()
+                        }
+                    }
+                },
                 SheetItem("Copy link", icon = Icon.COPY) {
                     val url = webView.url ?: homeUrl()
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -486,10 +510,14 @@ abstract class ProfileActivity : Activity() {
                     showSettings(this,
                         onTextZoom = { zoom -> webView.settings.textZoom = zoom })
                 },
-                SheetItem("Rename this tab", "Name and category — login untouched", Icon.EDIT) {
+                SheetItem("Edit this account", "Name, URL, category and view — login untouched", Icon.EDIT) {
                     Store.account(this, slot)?.let { acc ->
+                        val oldUrl = homeUrl(); val oldMode = viewMode()
                         renameAccountDialog(this, acc) {
-                            refreshTabs(force = true)
+                            refreshTabs(force = true); updateDomainBar(webView.url)
+                            if (viewMode() != oldMode) applyViewMode(webView)
+                            if (homeUrl() != oldUrl) webView.loadUrl(homeUrl())
+                            else if (viewMode() != oldMode) webView.reload()
                         }
                     }
                 },
@@ -537,9 +565,7 @@ abstract class ProfileActivity : Activity() {
         s.builtInZoomControls = true
         s.displayZoomControls = false
         s.textZoom = Store.textZoom(this)
-        s.loadWithOverviewMode = true
-        s.useWideViewPort = true
-        // Default user agent is kept exactly as the system provides it.
+        applyViewMode(wv)
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(wv, true)
@@ -574,7 +600,7 @@ abstract class ProfileActivity : Activity() {
             val uri = request.url
             val scheme = uri.scheme?.lowercase()
             val cat = category()
-            val domain = UrlPolicy.domainOf(cat.url)
+            val domain = UrlPolicy.domainOf(homeUrl())
             if (scheme == "http") { // https only: upgrade, then re-check policy
                 val upgraded = uri.buildUpon().scheme("https").build().toString()
                 return if (UrlPolicy.decide(upgraded, view.url, domain, cat.policy)
@@ -609,7 +635,7 @@ abstract class ProfileActivity : Activity() {
             val host = UrlPolicy.hostOf(url) ?: url
             val cat = category()
             showSheet(this@ProfileActivity, "Leave ${cat.name}?",
-                "$host is outside this category (${UrlPolicy.hostOf(cat.url)}). " +
+                "$host is outside this account (${UrlPolicy.hostOf(homeUrl())}). " +
                     "Navigation policy: ${cat.policy}.",
                 listOf(
                     SheetItem("Open in this space", host, Icon.GLOBE) {

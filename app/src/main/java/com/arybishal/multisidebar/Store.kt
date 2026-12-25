@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class Account(val slot: Int, var name: String, var color: Int, val gen: Int, var pinned: Boolean = false, var category: String = "Personal", var lastActive: Long = 0, var opens: Int = 0, var catId: String = "muse")
+data class Account(val slot: Int, var name: String, var color: Int, val gen: Int, var pinned: Boolean = false, var category: String = "Personal", var lastActive: Long = 0, var opens: Int = 0, var catId: String = "muse", var url: String = "", var viewMode: String = "Mobile")
 
 /** Universal category: a website (name + URL) holding isolated spaces. */
 data class Category(var id: String, var name: String, var url: String,
@@ -123,7 +123,9 @@ object Store {
                     o.optBoolean("pinned", false),
                     o.optString("category", "Personal"),
                     o.optLong("lastActive", 0), o.optInt("opens", 0),
-                    o.optString("catId", "muse").ifBlank { "muse" }
+                    o.optString("catId", "muse").ifBlank { "muse" },
+                    o.optString("url", ""),
+                    if (o.optString("viewMode", "Mobile") == "PC") "PC" else "Mobile"
                 )
             )
         }
@@ -135,7 +137,7 @@ object Store {
         for (a in list.sortedBy { it.slot }) {
             arr.put(JSONObject().apply {
                 put("slot", a.slot); put("name", a.name)
-                put("color", a.color); put("gen", a.gen); put("pinned", a.pinned); put("category", a.category); put("lastActive", a.lastActive); put("opens", a.opens); put("catId", a.catId)
+                put("color", a.color); put("gen", a.gen); put("pinned", a.pinned); put("category", a.category); put("lastActive", a.lastActive); put("opens", a.opens); put("catId", a.catId); put("url", a.url); put("viewMode", a.viewMode)
             })
         }
         root.put("accounts", arr)
@@ -151,7 +153,7 @@ object Store {
         return readRoot(ctx).optJSONObject("gens")?.optInt(slot.toString(), 1) ?: 1
     }
 
-    fun add(ctx: Context, name: String, catId: String = "muse"): Account? {
+    fun add(ctx: Context, name: String, catId: String, url: String = "", viewMode: String = "Mobile"): Account? {
         val root = readRoot(ctx)
         val list = accounts(ctx)
         if (list.size >= MAX_ACCOUNTS) return null
@@ -160,7 +162,7 @@ object Store {
         val gens = root.optJSONObject("gens") ?: JSONObject().also { root.put("gens", it) }
         val gen = gens.optInt(slot.toString(), 0) + 1
         gens.put(slot.toString(), gen)
-        val acc = Account(slot, name.ifBlank { "Space $slot" }, SPACE_COLORS[(slot - 1) % SPACE_COLORS.size], gen, catId = catId)
+        val acc = Account(slot, name.ifBlank { "Space $slot" }, SPACE_COLORS[(slot - 1) % SPACE_COLORS.size], gen, catId = catId, url = url, viewMode = if (viewMode == "PC") "PC" else "Mobile")
         list.add(acc)
         saveAccounts(ctx, root, list)
         return acc
@@ -180,7 +182,7 @@ object Store {
         val list = mutableListOf<Category>()
         if (arr != null) for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            if (o.optInt("slot", -1) !in 1..PHYSICAL_SLOTS) continue
+            if (o.optString("id").isBlank()) continue
             list.add(Category(o.optString("id"), o.optString("name", "Category"),
                 o.optString("url", HOME_URL), o.optInt("color", SPACE_COLORS[0]),
                 o.optString("policy", "Login-friendly")))
@@ -194,7 +196,12 @@ object Store {
     fun category(ctx: Context, id: String): Category =
         categories(ctx).firstOrNull { it.id == id } ?: defaultCategory()
 
-    fun categoryFor(ctx: Context, acc: Account): Category = category(ctx, acc.catId)
+    fun categoryFor(ctx: Context, acc: Account): Category =
+        categories(ctx).firstOrNull { it.id == acc.catId }
+            ?: if (acc.url.isNotBlank()) Category(acc.catId,
+                UrlPolicy.hostOf(acc.url) ?: "Website", acc.url,
+                SPACE_COLORS[0], "Login-friendly")
+               else defaultCategory()
 
     @Synchronized
     private fun saveCategories(ctx: Context, list: List<Category>) {
@@ -208,11 +215,61 @@ object Store {
 
     fun normalizeUrl(raw: String): String? {
         var u = raw.trim()
-        if (u.isBlank()) return null
+        if (u.isBlank() || u.any { it.isWhitespace() }) return null
         if (!u.contains("://")) u = "https://$u"
+        val scheme = u.substringBefore("://").lowercase()
+        if (scheme != "https" && scheme != "http") return null
         val host = UrlPolicy.hostOf(u) ?: return null
-        if (!host.contains(".")) return null
+        if (host != "localhost" && !host.contains(".")) return null
         return u
+    }
+
+    /** Category for an entered URL: preferred/existing category whose
+     *  domain matches the URL host, else a new category for that host.
+     *  Never silently falls back to Muse. */
+    @Synchronized
+    fun resolveCategoryForUrl(ctx: Context, url: String,
+                              preferredCatId: String? = null): Category? {
+        val norm = normalizeUrl(url) ?: return null
+        val host = UrlPolicy.hostOf(norm) ?: return null
+        fun matches(c: Category): Boolean {
+            val d = UrlPolicy.domainOf(c.url) ?: return false
+            return host == d || host.endsWith(".$d")
+        }
+        val cats = categories(ctx)
+        cats.firstOrNull { it.id == preferredCatId && matches(it) }?.let { return it }
+        cats.firstOrNull { matches(it) }?.let { return it }
+        val origin = norm.substringBefore("/", norm)
+            .let { if (it.contains("://")) it else norm }
+        val base = try {
+            val uri = java.net.URI(norm)
+            uri.scheme + "://" + uri.authority
+        } catch (e: Exception) { origin }
+        return addCategory(ctx, host, base, "Login-friendly")
+    }
+
+    /** Assign account to a real category + its own URL + view mode.
+     *  Session/slot/gen untouched; stale last page cleared on host change. */
+    @Synchronized
+    fun setAccountSite(ctx: Context, slot: Int, cat: Category,
+                       url: String, viewMode: String) {
+        val root = readRoot(ctx); val list = accounts(ctx)
+        val acc = list.firstOrNull { it.slot == slot } ?: return
+        val oldHost = UrlPolicy.hostOf(acc.url.ifBlank {
+            categoryFor(ctx, acc).url })
+        acc.catId = cat.id; acc.category = cat.name; acc.url = url
+        acc.viewMode = if (viewMode == "PC") "PC" else "Mobile"
+        if (oldHost != UrlPolicy.hostOf(url))
+            root.optJSONObject("lastUrls")?.remove(slot.toString())
+        saveAccounts(ctx, root, list)
+    }
+
+    @Synchronized
+    fun setViewMode(ctx: Context, slot: Int, viewMode: String) {
+        val root = readRoot(ctx); val list = accounts(ctx)
+        list.firstOrNull { it.slot == slot }?.viewMode =
+            if (viewMode == "PC") "PC" else "Mobile"
+        saveAccounts(ctx, root, list)
     }
 
     @Synchronized
@@ -291,7 +348,7 @@ object Store {
     @Synchronized
     fun setLastUrl(ctx: Context, slot: Int, url: String) {
         val acc = account(ctx, slot)
-        val domain = acc?.let { UrlPolicy.domainOf(categoryFor(ctx, it).url) }
+        val domain = acc?.let { UrlPolicy.domainOf(it.url.ifBlank { categoryFor(ctx, it).url }) }
         if (!UrlPolicy.isRestorableFor(url, domain) &&
             !UrlPolicy.isRestorable(url)) return
         // Never store another category's page as this space's last page.
@@ -574,7 +631,7 @@ object Store {
             for (i in 0 until inc.length()) {
                 val o = inc.getJSONObject(i)
                 list.firstOrNull { it.slot == o.optInt("slot") }?.let {
-                    it.name = o.optString("name", it.name); it.category = o.optString("category", it.category)
+                    it.name = o.optString("name", it.name); it.category = o.optString("category", it.category); it.url = o.optString("url", it.url); it.viewMode = if (o.optString("viewMode", it.viewMode) == "PC") "PC" else "Mobile"
                 }
             }
             // Merge categories by id (metadata only, never sessions).
