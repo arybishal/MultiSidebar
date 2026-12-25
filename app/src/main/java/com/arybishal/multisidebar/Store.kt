@@ -187,6 +187,11 @@ object Store {
                 o.optString("url", HOME_URL), o.optInt("color", SPACE_COLORS[0]),
                 o.optString("policy", "Login-friendly")))
         }
+        // v3.2.2: Demo is a tour, not a real category. Once its space
+        // is removed the Demo label/chip must disappear everywhere,
+        // even if an older build left the empty category stored.
+        if (accounts(ctx).none { it.catId == "demo" })
+            list.removeAll { it.id == "demo" }
         if (list.none { it.id == "muse" } &&
             accounts(ctx).any { it.catId == "muse" }) list.add(0, defaultCategory())
         if (list.isEmpty() && accounts(ctx).isEmpty()) list.add(defaultCategory())
@@ -297,9 +302,17 @@ object Store {
     fun deleteCategory(ctx: Context, id: String): Boolean {
         // Boss spec: delete category removes its spaces too (UI confirms).
         accounts(ctx).filter { it.catId == id }.forEach { remove(ctx, it.slot) }
-        val list = categories(ctx)
-        if (!list.removeAll { it.id == id }) return false
-        saveCategories(ctx, list); return true
+        // Raw stored list: categories() already hides an orphan Demo,
+        // so deleting it must still purge it from storage.
+        val root = readRoot(ctx)
+        val arr = root.optJSONArray("categories") ?: JSONArray()
+        val kept = JSONArray(); var removed = false
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("id") == id) removed = true else kept.put(o)
+        }
+        if (!removed) return id == "demo" // already gone = success
+        root.put("categories", kept); writeRoot(ctx, root); return true
     }
 
     fun spacesIn(ctx: Context, catId: String): List<Account> =
@@ -325,8 +338,21 @@ object Store {
 
     fun remove(ctx: Context, slot: Int) {
         val root = readRoot(ctx); val list = accounts(ctx)
+        val wasDemo = list.any { it.slot == slot && it.catId == "demo" }
         list.removeAll { it.slot == slot }
         root.optJSONObject("lastUrls")?.remove(slot.toString())
+        if (wasDemo && list.none { it.catId == "demo" }) {
+            // Removing Demo 1 removes the Demo category/label too.
+            val arr = root.optJSONArray("categories")
+            if (arr != null) {
+                val kept = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optString("id") != "demo") kept.put(o)
+                }
+                root.put("categories", kept)
+            }
+        }
         saveAccounts(ctx, root, list)
     }
 

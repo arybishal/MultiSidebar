@@ -11,6 +11,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
     private lateinit var container: FrameLayout
     private val home = HomeUi(this)
+    private var firstResume = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,7 +25,10 @@ class MainActivity : Activity() {
         // and guarded individually so none can crash launch (v2.2.1).
         container.postDelayed({
             try {
-                when {
+                // v3.2.2: never auto-open Settings/Permissions over a
+                // screen the user already chose in the first moments
+                // (looked like Settings opening/closing by itself).
+                if (!home.hasUserNavigated() && home.currentScreen() == "Home") when {
                     !Store.welcomeSeen(this) -> showWelcome(this)
                     !Store.flag(this, "permSetupSeen") ->
                         home.openScreen("Permissions")
@@ -49,7 +53,9 @@ class MainActivity : Activity() {
         super.onResume()
         rehideBars(this)
         AppLock.check(this)
-        refresh()
+        // onCreate already rendered; rebuilding again on the first
+        // resume replayed the entrance animation (open/close glitch).
+        if (firstResume) firstResume = false else refresh()
     }
 
     @Deprecated("Deprecated in Java")

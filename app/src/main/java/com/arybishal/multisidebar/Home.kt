@@ -64,6 +64,13 @@ class HomeUi(private val act: Activity) {
     private var navIndicator: View? = null
     private var navItemW = 0f
     private var swipeFromDir = 0 // +1 incoming from right, -1 from left
+    // v3.2.2 Settings glitch: refresh()/onResume rebuilt the same
+    // screen and replayed slideIn (alpha 0 -> 1), so Settings looked
+    // like it auto opened/closed. Animate only on a real screen change.
+    private var lastRenderedScreen: String? = null
+    private var userNavigated = false
+    fun hasUserNavigated() = userNavigated
+    fun currentScreen() = screen
 
 
     /** Butter-smooth tab swipe on main tabs only: page follows finger,
@@ -233,7 +240,8 @@ class HomeUi(private val act: Activity) {
         when (screen) {
             "Home" -> home(body); "Accounts" -> accounts(body)
             "Category" -> categoryScreen(body)
-            "DemoTour" -> demoTour(body)
+            "DemoTour" -> if (Store.accounts(act).any { it.catId == "demo" })
+                demoTour(body) else home(body)
             "Settings" -> settings(body); "Library" -> library(body)
             "Prompts" -> prompts(body); "Quick" -> quick(body)
             "Reminders" -> reminders(body); "Focus" -> focus(body)
@@ -261,7 +269,8 @@ class HomeUi(private val act: Activity) {
             sc.translationX = dir * act.resources.displayMetrics.widthPixels.toFloat()
             sc.animate().translationX(0f).setDuration(260)
                 .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
-        } else slideIn(body, act) // every screen/tab transition
+        } else if (lastRenderedScreen != screen) slideIn(body, act)
+        lastRenderedScreen = screen
         return root
     }
 
@@ -272,7 +281,11 @@ class HomeUi(private val act: Activity) {
 
     private fun saveScroll() { scroll?.let { scrollByScreen[screen] = it.scrollY } }
     private fun refresh() { saveScroll(); (act as? MainActivity)?.refresh() }
-    private fun go(s: String) { saveScroll(); screen = s; (act as? MainActivity)?.refresh() }
+    private fun go(s: String) {
+        saveScroll(); userNavigated = true
+        if (s == screen) { (act as? MainActivity)?.refresh(); return }
+        screen = s; (act as? MainActivity)?.refresh()
+    }
     fun openScreen(s: String) { screen = s; (act as? MainActivity)?.refresh() }
 
     /** One back never exits: sub-screen -> parent/Home, Home -> double-back. */
@@ -425,7 +438,7 @@ class HomeUi(private val act: Activity) {
         t.addView(txt("MultiSidebar", 18f, p.ink, bold = true))
         t.addView(txt("Every account. Its own space.", 12.5f, p.sub))
         head.addView(t)
-        head.addView(badge(act, "v3.2.0", "gradient"))
+        head.addView(badge(act, "v${Updater.currentVersion(act)}", "gradient"))
         body.addView(head)
     }
 
@@ -517,6 +530,7 @@ class HomeUi(private val act: Activity) {
     private fun home(body: LinearLayout) {
         rowIndex = 0
         val cats0 = Store.categories(act); val accs0 = Store.accounts(act)
+        if (homeChip != "All" && cats0.none { it.id == homeChip }) homeChip = "All"
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         val greet = when { hour < 12 -> "Good morning"; hour < 17 -> "Good afternoon"; else -> "Good evening" }
         val head = LinearLayout(act).apply {
@@ -538,7 +552,7 @@ class HomeUi(private val act: Activity) {
         ht.addView(txt(greet, 20f, INK2C, bold = true))
         ht.addView(txt("${accs0.size} spaces · ${cats0.size} categories", 12.5f, MUTEDC)
             .apply { setPadding(0, dp(act, 2), 0, 0) })
-        head.addView(ht); head.addView(badge(act, "v3.2.0", "gradient"))
+        head.addView(ht); head.addView(badge(act, "v${Updater.currentVersion(act)}", "gradient"))
         body.addView(head)
 
         // Search categories or spaces (live, in place).
@@ -1161,6 +1175,8 @@ class HomeUi(private val act: Activity) {
 
     private fun renderChips() {
         val chips = chipRow ?: return
+        if (chip != "All" && Store.categories(act).none { it.id == chip })
+            chip = "All" // e.g. Demo removed: no stale Demo filter/label
         chips.removeAllViews()
         // Category filter tabs from real categories (All/Work/Personal/
         // Labour when present, plus user categories). Long-press a tab
