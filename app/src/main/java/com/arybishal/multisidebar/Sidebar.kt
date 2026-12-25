@@ -948,8 +948,10 @@ fun showSettings(
                     "each account tab. This app never sees, stores or sends your " +
                     "password, and each account's session is kept in its own " +
                     "separate storage so accounts never mix. No script runs " +
-                    "for browsing or tracking; a download saver runs only " +
-                    "when you tap a download, saving to " +
+                    "for browsing or tracking. A small download helper " +
+                    "keeps generated-media files (video/photo/audio) " +
+                    "available until you save them, and the download " +
+                    "saver runs when you tap a download, saving to " +
                     "Downloads/MultiSidebar.\n\n" +
                     "Tip: check the lock pill at the top (muse.ai / " +
                     "auth.muse.ai) before typing any code.")

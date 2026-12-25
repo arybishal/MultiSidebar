@@ -65,11 +65,14 @@ import java.util.UUID
 /**
  * One account = one activity in its own process (see App.kt). This screen
  * is only a shell: top bar + sidebar drawer + a WebView showing the
- * official site. No script is injected for browsing or tracking and the
- * app never reads page content or sees credentials — sign-in happens on
- * the official pages. The only bridge is the download saver, which runs
- * solely when the user taps a download (blob:/data: files) and only for
- * a native-initiated, token-guarded session.
+ * official site. No script runs for browsing or tracking and the app
+ * never reads page content or sees credentials — sign-in happens on
+ * the official pages. The only injected helper is a tiny download
+ * preserver: it keeps generated-media blob files (video/photo/audio
+ * the site creates in-page) available until the user saves them,
+ * because sites often revoke the file link the instant a download
+ * starts. The download saver bridge itself only accepts chunks for a
+ * native-initiated, token-guarded session after a user download tap.
  */
 abstract class ProfileActivity : Activity() {
     abstract val slot: Int
@@ -884,6 +887,7 @@ abstract class ProfileActivity : Activity() {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+            installBlobHook(view)
             if (view === webView) {
                 updateDomainBar(url)
                 loading = true
@@ -893,6 +897,7 @@ abstract class ProfileActivity : Activity() {
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            installBlobHook(view)
             CookieManager.getInstance().flush()
             if (view === webView) {
                 pageLoadedOnce = true
@@ -908,6 +913,8 @@ abstract class ProfileActivity : Activity() {
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             super.doUpdateVisitedHistory(view, url, isReload)
+            // SPA navigation: make sure the download preserver is in.
+            installBlobHook(view)
             if (view === webView) {
                 Store.setLastUrl(this@ProfileActivity, slot, url)
                 updateNavButtons()
@@ -1047,7 +1054,7 @@ abstract class ProfileActivity : Activity() {
     private var pendingDownload: DlRequest? = null
 
     private class DlSession(val token: String, var name: String,
-                            var mime: String?) {
+                            var mime: String?, val wv: WebView? = null) {
         var out: OutputStream? = null
         var uri: Uri? = null          // MediaStore entry (API 29+)
         var file: File? = null        // legacy file (API 28)
@@ -1206,13 +1213,34 @@ abstract class ProfileActivity : Activity() {
         }
     }
 
-    /** blob:/data: — fetch in page context (only place the blob exists),
-     *  stream to native in chunks. Runs ONLY on this user download tap. */
+    /** Download preserver hook (v3.3.2). Sites like muse.ai create a
+     *  blob: URL for generated media and often revoke it the instant
+     *  the download starts, so fetching it afterwards fails with
+     *  "Failed to fetch" (Bishal's phone, v3.3.1). This tiny hook
+     *  wraps URL.createObjectURL/revokeObjectURL to retain Blob
+     *  objects (last 10, <=500 MB each) and delay revocation by
+     *  10 minutes, so a download tap can still save the file.
+     *  Preservation only: no page content/credential reading, no
+     *  network, no tracking; original behavior/return values kept,
+     *  everything try/catch, idempotent. */
+    private fun installBlobHook(wv: WebView) {
+        try {
+            wv.evaluateJavascript(BLOB_HOOK_JS, null)
+        } catch (e: Exception) {}
+    }
+
+    /** blob:/data: — multi-strategy save in page context (the only
+     *  place the blob exists), streamed to native in chunks:
+     *  (a) retained blob from the preserver hook, (b) fetch,
+     *  (c) XMLHttpRequest, (d) DOM media element fallback (retained
+     *  blob, blob fetch/xhr, or https media URL handed to native
+     *  downloadHttp via bridge httpFallback), (e) data: decode.
+     *  Only when every strategy fails does the user see a failure. */
     private fun downloadBlob(wv: WebView, url: String,
                              cd: String?, mimeType: String?) {
         val name = downloadName(url, cd, mimeType)
         val token = UUID.randomUUID().toString()
-        val session = DlSession(token, name, mimeType)
+        val session = DlSession(token, name, mimeType, wv)
         downloadSessions[token] = session
         toastDl("Downloading $name to Downloads/MultiSidebar…")
         // Watchdog: a session with no activity for 2 minutes fails loudly
@@ -1228,11 +1256,12 @@ abstract class ProfileActivity : Activity() {
         val js = """
             (async () => {
               const B = window.MultiSidebarDownload;
-              try {
-                const r = await fetch(${JSONObject.quote(url)});
-                const b = await r.blob();
-                if (!B.begin(${JSONObject.quote(token)}, b.size, b.type || ""))
-                  return;
+              const TOKEN = ${JSONObject.quote(token)};
+              const URL0 = ${JSONObject.quote(url)};
+              let lastErr = "";
+              async function save(b) {
+                if (!b || !(b.size > 0)) return false;
+                if (!B.begin(TOKEN, b.size, b.type || "")) return false;
                 const CH = 262144;
                 for (let off = 0; off < b.size; off += CH) {
                   const buf = await b.slice(off, off + CH).arrayBuffer();
@@ -1241,13 +1270,102 @@ abstract class ProfileActivity : Activity() {
                   for (let i = 0; i < bytes.length; i += 32768)
                     bin += String.fromCharCode.apply(null,
                       bytes.subarray(i, i + 32768));
-                  if (!B.chunk(${JSONObject.quote(token)}, btoa(bin)))
-                    return;
+                  if (!B.chunk(TOKEN, btoa(bin))) return false;
                 }
-                B.finish(${JSONObject.quote(token)});
+                B.finish(TOKEN);
+                return true;
+              }
+              function xhrBlob(u) {
+                return new Promise((res, rej) => {
+                  try {
+                    const x = new XMLHttpRequest();
+                    x.open("GET", u, true);
+                    x.responseType = "blob";
+                    x.onload = () => x.response ? res(x.response)
+                      : rej(new Error("empty response"));
+                    x.onerror = () => rej(new Error("xhr failed"));
+                    x.send();
+                  } catch (e) { rej(e); }
+                });
+              }
+              function retained(u) {
+                try {
+                  const r = window.__msBlobs && window.__msBlobs[u];
+                  return (r && r.blob) ? r.blob : null;
+                } catch (e) { return null; }
+              }
+              function mediaUrls() {
+                const out = [], seen = new Set();
+                function scan(root) {
+                  try {
+                    root.querySelectorAll("video,audio,img,source")
+                      .forEach(el => {
+                        [el.currentSrc, el.src].forEach(v => {
+                          if (v && !seen.has(v)) { seen.add(v); out.push(v); }
+                        });
+                      });
+                    root.querySelectorAll("*").forEach(el => {
+                      if (el.shadowRoot) scan(el.shadowRoot);
+                    });
+                  } catch (e) {}
+                }
+                try { scan(document); } catch (e) {}
+                return out;
+              }
+              try {
+                // (e) data: decode directly.
+                if (URL0.startsWith("data:")) {
+                  try {
+                    const r = await fetch(URL0);
+                    if (await save(await r.blob())) return;
+                  } catch (e) { lastErr = String((e && e.message) || e); }
+                }
+                // (a) retained blob from the preserver hook.
+                try {
+                  const b = retained(URL0);
+                  if (b && await save(b)) return;
+                } catch (e) { lastErr = String((e && e.message) || e); }
+                // (b) fetch the blob URL.
+                if (!URL0.startsWith("data:")) {
+                  try {
+                    const r = await fetch(URL0);
+                    if (await save(await r.blob())) return;
+                  } catch (e) { lastErr = String((e && e.message) || e); }
+                  // (c) XMLHttpRequest.
+                  try {
+                    if (await save(await xhrBlob(URL0))) return;
+                  } catch (e) { lastErr = String((e && e.message) || e); }
+                }
+                // (d) DOM media fallback: the playing/shown media is
+                // usually the same file the download meant.
+                const urls = mediaUrls();
+                for (const u of urls) {
+                  try {
+                    const b = retained(u);
+                    if (b && await save(b)) return;
+                  } catch (e) { lastErr = String((e && e.message) || e); }
+                }
+                for (const u of urls) {
+                  if (!u.startsWith("blob:")) continue;
+                  try {
+                    const r = await fetch(u);
+                    if (await save(await r.blob())) return;
+                  } catch (e) { lastErr = String((e && e.message) || e); }
+                  try {
+                    if (await save(await xhrBlob(u))) return;
+                  } catch (e) { lastErr = String((e && e.message) || e); }
+                }
+                for (const u of urls) {
+                  if (/^https?:/i.test(u)) {
+                    try { B.httpFallback(TOKEN, u); return; }
+                    catch (e) { lastErr = String((e && e.message) || e); }
+                  }
+                }
+                try { B.fail(TOKEN, lastErr || "file link closed"); }
+                catch (_) {}
               } catch (e) {
-                try { B.fail(${JSONObject.quote(token)},
-                  String((e && e.message) || e)); } catch (_) {}
+                try { B.fail(TOKEN, String((e && e.message) || e)); }
+                catch (_) {}
               }
             })();
         """.trimIndent()
@@ -1372,7 +1490,16 @@ abstract class ProfileActivity : Activity() {
     private fun failSessionLocked(s: DlSession, reason: String) {
         if (downloadSessions.remove(s.token) == null) return
         cleanupSessionOutput(s)
-        toastDl("Download failed: $reason", true)
+        // Plain words for the revoked-blob-link case (all strategies
+        // already tried); technical reason kept in parentheses.
+        val low = reason.lowercase()
+        val msg = if ("fetch" in low || "closed" in low || "xhr" in low ||
+                "empty" in low || "could not read" in low)
+            "Download failed: the site closed the file link before it " +
+                "could be saved. Play the video once, then tap " +
+                "download again. ($reason)"
+        else "Download failed: $reason"
+        toastDl(msg, true)
     }
 
     private fun failSession(s: DlSession, reason: String) =
@@ -1418,6 +1545,27 @@ abstract class ProfileActivity : Activity() {
         fun finish(token: String) {
             val s = downloadSessions[token] ?: return
             finishSessionLocked(s)
+        }
+
+        /** DOM media fallback found an https media URL: hand it to
+         *  the normal DownloadManager path (cookies + UA, same
+         *  filename, Downloads/MultiSidebar, Library index). */
+        @JavascriptInterface
+        fun httpFallback(token: String, httpsUrl: String) {
+            val s = downloadSessions.remove(token) ?: return
+            cleanupSessionOutput(s)
+            val wv = s.wv ?: return
+            if (!httpsUrl.startsWith("https://") &&
+                !httpsUrl.startsWith("http://")) {
+                toastDl("Download failed: the site closed the file " +
+                    "link before it could be saved. Play the video " +
+                    "once, then tap download again.", true)
+                return
+            }
+            runOnUiThread {
+                downloadHttp(wv, httpsUrl,
+                    "attachment; filename=\"" + s.name + "\"", s.mime)
+            }
         }
 
         @JavascriptInterface
@@ -1608,7 +1756,12 @@ abstract class ProfileActivity : Activity() {
         try { Store.enforceWarmBudget(this, slot) } catch (e: Exception) {}
         rehideBars(this)
         AppLock.check(this)
-        if (::webView.isInitialized) webView.onResume()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            // Already-open page (e.g. first resume after an update):
+            // install the download preserver without a reload.
+            installBlobHook(webView)
+        }
         refreshTabs()
         updateNavButtons()
     }
@@ -1671,6 +1824,45 @@ abstract class ProfileActivity : Activity() {
         private const val REQ_MEDIA = 1002
         private const val REQ_STORAGE = 1003
         private const val MAX_DOWNLOAD_BYTES = 500L * 1024 * 1024
+
+        /** Download preserver hook JS (see installBlobHook). Retains
+         *  the last 10 Blob objects (<=500 MB each) created via
+         *  URL.createObjectURL and delays URL.revokeObjectURL for
+         *  retained blobs by 10 minutes. Idempotent, try/catch,
+         *  original return values preserved, no console output. */
+        private const val BLOB_HOOK_JS = """
+            (function(){try{
+              if(window.__msHook)return;window.__msHook=1;
+              var oc=URL.createObjectURL.bind(URL);
+              var orv=URL.revokeObjectURL.bind(URL);
+              window.__msBlobs=window.__msBlobs||{};
+              var order=[];
+              function evict(){while(order.length>10){var k=order.shift();
+                try{delete window.__msBlobs[k];orv(k);}catch(e){}}}
+              URL.createObjectURL=function(obj){
+                var u=oc(obj);
+                try{
+                  if(obj&&typeof obj.size==="number"&&
+                      obj.size<=500*1024*1024){
+                    window.__msBlobs[u]={blob:obj,time:Date.now()};
+                    order.push(u);evict();
+                  }
+                }catch(e){}
+                return u;
+              };
+              URL.revokeObjectURL=function(u){
+                try{
+                  if(window.__msBlobs&&window.__msBlobs[u]){
+                    setTimeout(function(){
+                      try{delete window.__msBlobs[u];orv(u);}catch(e){}
+                    },600000);
+                    return;
+                  }
+                }catch(e){}
+                return orv(u);
+              };
+            }catch(e){}})();
+        """
     }
 }
 
