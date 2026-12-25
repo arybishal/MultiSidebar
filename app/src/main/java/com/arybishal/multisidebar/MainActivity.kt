@@ -60,8 +60,20 @@ class MainActivity : Activity() {
 
     fun refresh() {
         if (!::container.isInitialized) return
-        container.removeAllViews()
-        container.addView(home.root())
+        try {
+            container.removeAllViews()
+            container.addView(home.root())
+        } catch (e: Exception) {
+            // Never crash on bad saved data: show a plain fallback.
+            try {
+                container.removeAllViews()
+                container.addView(android.widget.TextView(this).apply {
+                    text = "MultiSidebar\n\nSomething in saved data could not be read. " +
+                        "Your accounts and logins are kept. Please update the app."
+                    textSize = 16f; setPadding(48, 96, 48, 48)
+                })
+            } catch (e2: Exception) { }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -84,6 +96,17 @@ class MainActivity : Activity() {
                     val ok = Store.importJson(this, text)
                     Toast.makeText(this,
                         if (ok) "Backup imported" else "That file is not a Multi Sidebar backup",
+                        Toast.LENGTH_LONG).show()
+                    refresh()
+                }
+                REQ_LIB_IMPORT -> {
+                    val text = contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.readText() ?: ""
+                    val added = try { Store.importLibraryJson(this, text) }
+                        catch (e: Exception) { -1 }
+                    Toast.makeText(this,
+                        if (added >= 0) "Library imported: $added new items (nothing overwritten)"
+                        else "That file is not a Library backup",
                         Toast.LENGTH_LONG).show()
                     refresh()
                 }
@@ -165,6 +188,7 @@ class MainActivity : Activity() {
     companion object {
         const val REQ_EXPORT = 7001; const val REQ_IMPORT = 7002
         const val REQ_FULL_EXPORT = 7003; const val REQ_FULL_IMPORT = 7004
+        const val REQ_LIB_IMPORT = 7005
         /** In-memory only, cleared after use — never stored/logged. */
         @Volatile var pendingBackupPassword: CharArray? = null
     }

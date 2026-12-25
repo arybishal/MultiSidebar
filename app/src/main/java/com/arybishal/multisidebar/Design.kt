@@ -34,11 +34,11 @@ val INK: Int = Color.parseColor("#16142E")
 val INK2: Int = Color.parseColor("#35324F")
 val GRAY: Int = Color.parseColor("#6E6C82")
 val FAINT: Int = Color.parseColor("#ECEAF6")
-val BORDER: Int = Color.parseColor("#E2E0EF")
+val BORDER: Int = Color.parseColor("#E6E9F2")
 val HAIRLINE: Int = Color.parseColor("#E9E7F3")
-val LAV_BG: Int = Color.parseColor("#EDECF5")
-val PURPLE: Int = Color.parseColor("#6D4BD8")
-val BLUE: Int = Color.parseColor("#2F6BFF")
+val LAV_BG: Int = Color.parseColor("#F6F7FB")
+val PURPLE: Int = Color.parseColor("#0E7C86") // solid teal primary (v3.0.2, no gradients)
+val BLUE: Int = Color.parseColor("#0E7C86")
 val GREEN: Int = Color.parseColor("#0E9F6E")
 val GREEN_BG: Int = Color.parseColor("#DDF3E8")
 val PASTELS = intArrayOf(
@@ -76,16 +76,25 @@ fun rounded(ctx: Context, radiusDp: Int, fill: Int, stroke: Int? = null): Gradie
     }
 
 fun gradient(ctx: Context, radiusDp: Int): GradientDrawable =
-    GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-        intArrayOf(PURPLE, BLUE)).apply {
-        cornerRadius = dp(ctx, radiusDp).toFloat()
-    }
+    rounded(ctx, radiusDp, Color.parseColor("#0E7C86")) // solid teal, gradients killed
 
 fun cardBg(ctx: Context, radius: Int = 20, fill: Int = pal(ctx).card): RippleDrawable =
-    RippleDrawable(ColorStateList.valueOf(Color.parseColor("#1A6D4BD8")),
+    RippleDrawable(ColorStateList.valueOf(Color.parseColor("#1A0E7C86")),
         rounded(ctx, radius, fill, pal(ctx).line), rounded(ctx, radius, Color.WHITE))
 
-fun pressable(v: View) { v.isClickable = true; v.isFocusable = true }
+fun pressable(v: View) {
+    v.isClickable = true; v.isFocusable = true
+    v.setOnTouchListener { view, ev ->
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN ->
+                view.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90).start()
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                view.animate().scaleX(1f).scaleY(1f).setDuration(140)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        }
+        false
+    }
+}
 
 fun haptic(v: View) {
     try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (e: Exception) {}
@@ -264,7 +273,7 @@ enum class Icon {
     DOTS, BACK, FORWARD, RELOAD, LOCK, CHECK, MENU, CLOSE, CHEVRON, EDIT,
     PIN, TRASH, COPY, SHARE, CLOCK, BELL, SHIELD, DOWNLOAD, UPLOAD, TEXT,
     EYE, REFRESH, LOGO, TIMER, BOOK, KEY, MOON, INFO, STAR, PAUSE, PLAY,
-    UP, DOWN, HEART, GLOBE
+    UP, DOWN, HEART, GLOBE, FOLDER, ARCHIVE
 }
 
 class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
@@ -299,10 +308,21 @@ class IconView(ctx: Context, var icon: Icon, private val tint: Int = INK,
             Icon.HOME -> { path(4f,11f,12f,4f,20f,11f); path(6f,9.5f,6f,20f,18f,20f,18f,9.5f) }
             Icon.PEOPLE -> { circle(9f,8f,3.2f); path(3.5f,20f,3.5f,16.5f,6f,14.5f,9f,14.5f,12f,14.5f,14.5f,16.5f,14.5f,20f)
                 arc(14.5f,4.8f,6f,6.4f,-70f,140f); path(17f,14.8f,19.5f,16.8f,19.5f,20f) }
-            Icon.GEAR -> { circle(12f,12f,3.2f)
-                for (a in 0..7) { val r = Math.toRadians(a * 45.0)
-                    line(12f + 6.2f * Math.cos(r).toFloat(), 12f + 6.2f * Math.sin(r).toFloat(),
-                         12f + 8.6f * Math.cos(r).toFloat(), 12f + 8.6f * Math.sin(r).toFloat()) } }
+            Icon.GEAR -> { // true gear: 8 teeth polygon + hub hole (not a sun)
+                val gp = Path()
+                for (t in 0..7) {
+                    val a = t * 45.0
+                    val pts = listOf(-16.0 to 6.9f, -9.0 to 9.4f, 9.0 to 9.4f, 16.0 to 6.9f)
+                    for ((da, r) in pts) {
+                        val rad = Math.toRadians(a + da)
+                        val x = (12f + r * Math.cos(rad).toFloat()) * u
+                        val y = (12f + r * Math.sin(rad).toFloat()) * u
+                        if (t == 0 && da == -16.0) gp.moveTo(x, y) else gp.lineTo(x, y)
+                    }
+                }
+                gp.close(); c.drawPath(gp, paint); circle(12f,12f,3.1f) }
+            Icon.FOLDER -> { path(3f,7f,9f,7f,11f,9.5f,21f,9.5f,21f,18.5f,3f,18.5f, close = true) }
+            Icon.ARCHIVE -> { rect(3.5f,4.5f,17f,4f); path(5f,8.5f,5f,19.5f,19f,19.5f,19f,8.5f); line(9.5f,12.5f,14.5f,12.5f) }
             Icon.GRID -> { rect(4f,4f,7f,7f); rect(13f,4f,7f,7f); rect(4f,13f,7f,7f); rect(13f,13f,7f,7f) }
             Icon.MIC -> { rect(9f,3f,6f,11f,3f); arc(5.5f,8f,13f,11f,0f,180f); line(12f,19f,12f,21.5f); line(8.5f,21.5f,15.5f,21.5f) }
             Icon.CHAT -> { path(4f,5f,20f,5f,20f,16f,12f,16f,7f,20f,7f,16f,4f,16f, close = true)
@@ -525,7 +545,7 @@ class SwitchView(ctx: Context, initial: Boolean, private val onChange: (Boolean)
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (checked) PURPLE else Color.parseColor("#CFCBDE")
+            color = if (checked) Color.parseColor("#0E7C86") else Color.parseColor("#C9CED6")
         }
         c.drawRoundRect(RectF(0f, h * 0.12f, w, h * 0.88f), h / 2, h / 2, track)
         val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -583,6 +603,17 @@ fun fadeIn(v: View) {
 }
 
 fun slideIn(v: View, ctx: Context) {
-    v.alpha = 0f; v.translationY = dp(ctx, 14).toFloat()
-    v.animate().alpha(1f).translationY(0f).setDuration(230).start()
+    try { slideInInner(v, ctx) } catch (e: Exception) { v.alpha = 1f; v.translationY = 0f }
+}
+private fun slideInInner(v: View, ctx: Context) {
+    // 260ms fade+slide, staggered children capped at 12 (no lag).
+    v.alpha = 0f; v.translationY = dp(ctx, 16).toFloat()
+    v.animate().alpha(1f).translationY(0f).setDuration(260)
+        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    if (v is ViewGroup) for (i in 0 until minOf(v.childCount, 12)) {
+        val c = v.getChildAt(i); c.alpha = 0f; c.translationY = dp(ctx, 10).toFloat()
+        c.animate().alpha(1f).translationY(0f).setDuration(240)
+            .setStartDelay((i * 22).toLong())
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
 }

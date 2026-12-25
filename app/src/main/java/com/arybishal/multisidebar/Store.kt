@@ -79,11 +79,11 @@ object Store {
         val arr = JSONArray()
         val gens = JSONObject()
         // Fresh install (Boss 2026-12-25): ONE Demo category with
-        // 5 demo spaces, all deletable. Existing users never see
+        // ONE Demo 1 space (Boss clarify). Existing users never see
         // this: their accounts.json already exists and migrates.
-        for (i in 1..5) {
+        for (i in 1..1) {
             arr.put(JSONObject().apply {
-                put("slot", i); put("name", "Demo Account $i")
+                put("slot", i); put("name", "Demo $i")
                 put("color", SPACE_COLORS[i - 1]); put("gen", 1)
                 put("catId", "demo")
             })
@@ -115,9 +115,10 @@ object Store {
         val list = mutableListOf<Account>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            if (o.optInt("slot", -1) !in 1..PHYSICAL_SLOTS) continue
             list.add(
                 Account(
-                    o.getInt("slot"), o.optString("name", "Account"),
+                    o.optInt("slot", 1), o.optString("name", "Account"),
                     o.optInt("color", PALETTE[0]), o.optInt("gen", 1),
                     o.optBoolean("pinned", false),
                     o.optString("category", "Personal"),
@@ -179,6 +180,7 @@ object Store {
         val list = mutableListOf<Category>()
         if (arr != null) for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            if (o.optInt("slot", -1) !in 1..PHYSICAL_SLOTS) continue
             list.add(Category(o.optString("id"), o.optString("name", "Category"),
                 o.optString("url", HOME_URL), o.optInt("color", SPACE_COLORS[0]),
                 o.optString("policy", "Login-friendly")))
@@ -236,7 +238,8 @@ object Store {
     /** Delete only an empty category; spaces/sessions are never deleted here. */
     @Synchronized
     fun deleteCategory(ctx: Context, id: String): Boolean {
-        if (accounts(ctx).any { it.catId == id }) return false
+        // Boss spec: delete category removes its spaces too (UI confirms).
+        accounts(ctx).filter { it.catId == id }.forEach { remove(ctx, it.slot) }
         val list = categories(ctx)
         if (!list.removeAll { it.id == id }) return false
         saveCategories(ctx, list); return true
@@ -370,6 +373,184 @@ object Store {
         r.put("ownPrompts", arr); writeRoot(ctx, r)
     }
 
+
+    // ---- Library folders (v3.1.0): folder -> prompt/item ----
+    data class LibFolder(var id: String, var name: String, var icon: String,
+                         var color: Int, var pinned: Boolean = false,
+                         var archived: Boolean = false, var sort: Int = 0,
+                         var createdAt: Long = 0, var updatedAt: Long = 0)
+    data class LibItem(var id: String, var folderId: String, var title: String,
+                       var body: String, var type: String = "prompt",
+                       var tags: MutableList<String> = mutableListOf(),
+                       var targetTool: String = "", var notes: String = "",
+                       var favourite: Boolean = false, var useCount: Int = 0,
+                       var lastUsedAt: Long = 0, var createdAt: Long = 0,
+                       var updatedAt: Long = 0, var archivedAt: Long = 0)
+
+    val LIB_DEFAULT_FOLDERS = listOf(
+        Triple("Image Prompts", "EYE", "#C2437E"), Triple("Video Prompts", "PLAY", "#7C5CD6"),
+        Triple("Writing", "EDIT", "#0E7C86"), Triple("Coding", "BOLT", "#2F6BFF"),
+        Triple("Marketing", "STAR", "#E8590C"), Triple("Social Media", "CHAT", "#D64570"),
+        Triple("Business", "GRID", "#0E9F6E"), Triple("Research", "SEARCH", "#5F3DC4"),
+        Triple("Personal", "HEART", "#B97A0B"), Triple("Uncategorized", "FOLDER", "#69787D"))
+
+    private fun folderJson(f: LibFolder) = JSONObject().apply {
+        put("id", f.id); put("name", f.name); put("icon", f.icon); put("color", f.color)
+        put("pinned", f.pinned); put("archived", f.archived); put("sort", f.sort)
+        put("createdAt", f.createdAt); put("updatedAt", f.updatedAt)
+    }
+    private fun itemJson(it: LibItem) = JSONObject().apply {
+        put("id", it.id); put("folderId", it.folderId); put("title", it.title)
+        put("body", it.body); put("type", it.type)
+        put("tags", JSONArray(it.tags)); put("targetTool", it.targetTool)
+        put("notes", it.notes); put("favourite", it.favourite)
+        put("useCount", it.useCount); put("lastUsedAt", it.lastUsedAt)
+        put("createdAt", it.createdAt); put("updatedAt", it.updatedAt)
+        put("archivedAt", it.archivedAt)
+    }
+    private fun parseFolder(o: JSONObject) = LibFolder(
+        o.optString("id"), o.optString("name", "Folder"), o.optString("icon", "FOLDER"),
+        o.optInt("color", SPACE_COLORS[0]), o.optBoolean("pinned"), o.optBoolean("archived"),
+        o.optInt("sort"), o.optLong("createdAt"), o.optLong("updatedAt"))
+    private fun parseItem(o: JSONObject): LibItem {
+        val tags = mutableListOf<String>()
+        val ta = o.optJSONArray("tags")
+        if (ta != null) for (i in 0 until ta.length()) tags.add(ta.optString(i))
+        return LibItem(o.optString("id"), o.optString("folderId", "uncategorized"),
+            o.optString("title", "Untitled"), o.optString("body"),
+            o.optString("type", "prompt"), tags, o.optString("targetTool"),
+            o.optString("notes"), o.optBoolean("favourite"), o.optInt("useCount"),
+            o.optLong("lastUsedAt"), o.optLong("createdAt"), o.optLong("updatedAt"),
+            o.optLong("archivedAt"))
+    }
+
+    /** One-time migration: default folders (seed only) + each existing
+     *  Library category becomes a folder holding its 120 built-in
+     *  prompts; own/saved prompts go to Uncategorized. IDs, favourites
+     *  and recent order preserved. Flag set only if counts match. */
+    @Synchronized
+    fun ensureLibrary(ctx: Context) {
+        val root = readRoot(ctx)
+        if (root.optBoolean("libFoldersV1") && root.has("libFolders") && root.has("libItems")) return
+        val now = System.currentTimeMillis()
+        val folders = mutableListOf<LibFolder>()
+        LIB_DEFAULT_FOLDERS.forEachIndexed { i, (name, icon, color) ->
+            folders.add(LibFolder(name.lowercase().replace(" ", "-"), name, icon,
+                Color.parseColor(color), sort = i, createdAt = now, updatedAt = now))
+        }
+        LibraryData.CATEGORIES.forEachIndexed { i, cat ->
+            folders.add(LibFolder("legacy-" + cat.lowercase(), cat, "FOLDER",
+                SPACE_COLORS[i % SPACE_COLORS.size], sort = 100 + i,
+                createdAt = now, updatedAt = now))
+        }
+        val favs = textList(ctx, "libFavs").toSet()
+        val recent = textList(ctx, "libRecent")
+        val items = mutableListOf<LibItem>()
+        for (pr in LibraryData.PROMPTS) {
+            val ri = recent.indexOf(pr.id)
+            items.add(LibItem(pr.id, "legacy-" + pr.category.lowercase(), pr.title,
+                pr.template, "prompt", mutableListOf(pr.category), "Muse", pr.use,
+                pr.id in favs, if (ri >= 0) 1 else 0,
+                if (ri >= 0) now - ri * 60000L else 0, now, now))
+        }
+        val own = ownPrompts(ctx)
+        for (o in own) items.add(LibItem(o.id.ifBlank { "own" + o.hashCode() },
+            "uncategorized", o.title, o.template, "prompt",
+            mutableListOf("Mine"), "", "My saved prompt", o.id in favs,
+            0, 0, now, now))
+        val saved = textList(ctx, "prompts")
+        saved.forEachIndexed { i, t -> items.add(LibItem("saved-$i-${t.hashCode()}",
+            "uncategorized", t.take(42), t, "note", mutableListOf("Saved"),
+            "", "", false, 0, 0, now, now)) }
+        val quick = textList(ctx, "quickMessages")
+        quick.forEachIndexed { i, t -> items.add(LibItem("quick-$i-${t.hashCode()}",
+            "uncategorized", t.take(42), t, "note", mutableListOf("Quick"),
+            "", "", false, 0, 0, now, now)) }
+        val expected = LibraryData.PROMPTS.size + own.size + saved.size + quick.size
+        if (items.size != expected || items.map { it.id }.toSet().size != items.size) return
+        saveLibrary(ctx, folders, items)
+    }
+
+    fun libFolders(ctx: Context): MutableList<LibFolder> {
+        ensureLibrary(ctx)
+        val arr = readRoot(ctx).optJSONArray("libFolders") ?: JSONArray()
+        val list = mutableListOf<LibFolder>()
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(parseFolder(it)) }
+        return list.sortedWith(compareByDescending<LibFolder> { it.pinned }
+            .thenBy { it.sort }.thenBy { it.name.lowercase() }).toMutableList()
+    }
+    fun libItems(ctx: Context): MutableList<LibItem> {
+        ensureLibrary(ctx)
+        val arr = readRoot(ctx).optJSONArray("libItems") ?: JSONArray()
+        val list = mutableListOf<LibItem>()
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(parseItem(it)) }
+        return list
+    }
+    @Synchronized
+    fun saveLibrary(ctx: Context, folders: List<LibFolder>, items: List<LibItem>) {
+        val r = readRoot(ctx)
+        r.put("libFolders", JSONArray().apply { folders.forEach { put(folderJson(it)) } })
+        r.put("libItems", JSONArray().apply { items.forEach { put(itemJson(it)) } })
+        r.put("libFoldersV1", true)
+        writeRoot(ctx, r)
+    }
+    fun uncategorizedFolder(ctx: Context, folders: MutableList<LibFolder>): LibFolder =
+        folders.firstOrNull { it.id == "uncategorized" } ?: LibFolder(
+            "uncategorized", "Uncategorized", "FOLDER", Color.parseColor("#69787D"),
+            sort = 999, createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()).also { folders.add(it) }
+
+    fun exportLibraryJson(ctx: Context): String = JSONObject().apply {
+        put("app", "MultiSidebar Library"); put("libraryVersion", 1)
+        put("folders", JSONArray().apply { libFolders(ctx).forEach { put(folderJson(it)) } })
+        put("items", JSONArray().apply { libItems(ctx).forEach { put(itemJson(it)) } })
+    }.toString(2)
+
+    fun exportLibraryMarkdown(ctx: Context): String {
+        val folders = libFolders(ctx); val items = libItems(ctx)
+        val sb = StringBuilder("# MultiSidebar Library\n")
+        for (f in folders) {
+            val inside = items.filter { it.folderId == f.id && it.archivedAt == 0L }
+            if (inside.isEmpty()) continue
+            sb.append("\n## ").append(f.name).append("\n")
+            for (it in inside) sb.append("\n### ").append(it.title)
+                .append(if (it.favourite) " ★" else "").append("\n\n")
+                .append(it.body).append("\n")
+        }
+        return sb.toString()
+    }
+
+    /** Merge import: never overwrites. Duplicate item IDs are skipped;
+     *  duplicate folder names with new IDs get an "(imported)" suffix. */
+    @Synchronized
+    fun importLibraryJson(ctx: Context, text: String): Int {
+        val incoming = JSONObject(text)
+        val incF = incoming.optJSONArray("folders") ?: incoming.optJSONArray("libFolders")
+            ?: return -1
+        val incI = incoming.optJSONArray("items") ?: incoming.optJSONArray("libItems")
+            ?: return -1
+        val folders = libFolders(ctx); val items = libItems(ctx)
+        val idMap = mutableMapOf<String, String>()
+        for (i in 0 until incF.length()) {
+            val f = parseFolder(incF.optJSONObject(i) ?: continue)
+            if (f.id.isBlank()) continue
+            val existing = folders.firstOrNull { it.id == f.id }
+            if (existing != null) { idMap[f.id] = existing.id; continue }
+            if (folders.any { it.name.equals(f.name, true) }) f.name += " (imported)"
+            folders.add(f); idMap[f.id] = f.id
+        }
+        var added = 0
+        for (i in 0 until incI.length()) {
+            val it = parseItem(incI.optJSONObject(i) ?: continue)
+            if (it.id.isBlank() || items.any { x -> x.id == it.id }) continue
+            it.folderId = idMap[it.folderId]
+                ?: uncategorizedFolder(ctx, folders).id
+            items.add(it); added++
+        }
+        saveLibrary(ctx, folders, items)
+        return added
+    }
+
     /** Backup: account names/categories + settings + prompts + quick
      *  messages ONLY. Never cookies, sessions or passwords. */
     fun exportJson(ctx: Context): String {
@@ -377,7 +558,8 @@ object Store {
         out.put("app", "MultiSidebar"); out.put("backupVersion", 1)
         out.put("accounts", r.optJSONArray("accounts") ?: JSONArray())
         out.put("categories", r.optJSONArray("categories") ?: JSONArray())
-        for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent"))
+        ensureLibrary(ctx)
+        for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent","libFolders","libItems","libFoldersV1"))
             if (r.has(k)) out.put(k, r.get(k))
         return out.toString(2)
     }
@@ -420,7 +602,10 @@ object Store {
             val r2 = readRoot(ctx)
             for (k in listOf("textZoom","toolbarBottom","theme","bgWatch","fastPreload","notif","sounds","prompts","quickMessages","ownPrompts","libFavs","libRecent"))
                 if (incoming.has(k)) r2.put(k, incoming.get(k))
-            writeRoot(ctx, r2); true
+            writeRoot(ctx, r2)
+            // Library merges (dedupe), never silently overwrites prompts.
+            if (incoming.has("libItems")) importLibraryJson(ctx, incoming.toString())
+            true
         } catch (e: Exception) { false }
     }
     fun welcomeSeen(ctx: Context): Boolean = readRoot(ctx).optBoolean("welcomeSeen", false)
